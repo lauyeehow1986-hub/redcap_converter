@@ -27,7 +27,9 @@ from redcap_dict_diff import (  # noqa: E402
     DIFF_CSV_COLUMNS,
     diff_dictionaries,
     diff_dictionary_files,
+    parse_dictionary_any,
     parse_dictionary_csv,
+    parse_dictionary_xml,
     render_diff_csv,
     render_diff_html,
 )
@@ -269,7 +271,217 @@ process.stdout.write(JSON.stringify(results));
     return json.loads(proc.stdout)
 
 
-def test_python_vs_js_parity(dict_a: Path, dict_b: Path, cp_a: Path, cp_b: Path, td: Path) -> None:
+def _build_xml_pair(td: Path) -> tuple[Path, Path]:
+    xml_a = td / "site_a_odm.xml"
+    xml_b = td / "site_b_odm.xml"
+
+    xml_a.write_text(
+        """<?xml version="1.0" encoding="UTF-8"?>
+<ODM xmlns="http://www.cdisc.org/ns/odm/v1.3" xmlns:redcap="https://projectredcap.org" ODMVersion="1.3.1" FileType="Snapshot">
+  <Study OID="Study.A">
+    <GlobalVariables>
+      <StudyName>Registry Site A</StudyName>
+      <redcap:IsLongitudinal>1</redcap:IsLongitudinal>
+      <redcap:HasRepeatingInstrumentsOrEvents>1</redcap:HasRepeatingInstrumentsOrEvents>
+      <redcap:RecordAutonumberingEnabled>1</redcap:RecordAutonumberingEnabled>
+      <redcap:SecondaryUniqueField>mrn</redcap:SecondaryUniqueField>
+      <redcap:CustomRecordLabel>[study_id] - [mrn]</redcap:CustomRecordLabel>
+      <redcap:MissingDataCodes>UNK, Unknown | NA, Not Applicable</redcap:MissingDataCodes>
+      <redcap:RepeatingInstrumentsAndEvents>
+        <redcap:RepeatingEvent redcap:UniqueEventName="followup_arm_1" redcap:CustomLabel="[visit_dt]"/>
+        <redcap:RepeatingInstruments>
+          <redcap:RepeatingInstrument redcap:UniqueEventName="baseline_arm_1" redcap:RepeatInstrument="medications" redcap:CustomLabel="[med_name]"/>
+        </redcap:RepeatingInstruments>
+      </redcap:RepeatingInstrumentsAndEvents>
+      <redcap:SurveysGroup>
+        <redcap:Surveys form_name="demographics" title="Intake Survey A" survey_enabled="1"/>
+      </redcap:SurveysGroup>
+    </GlobalVariables>
+    <MetaDataVersion OID="MDV.A" Name="Site A">
+      <StudyEventDef OID="Event.baseline_arm_1" Name="Baseline" redcap:EventName="Baseline" redcap:UniqueEventName="baseline_arm_1" redcap:ArmNum="1" redcap:ArmName="Arm 1">
+        <FormRef FormOID="Form.demographics"/>
+        <FormRef FormOID="Form.medications"/>
+      </StudyEventDef>
+      <StudyEventDef OID="Event.followup_arm_1" Name="Follow-up" redcap:EventName="Follow-up" redcap:UniqueEventName="followup_arm_1" redcap:ArmNum="1" redcap:ArmName="Arm 1">
+        <FormRef FormOID="Form.medications"/>
+      </StudyEventDef>
+      <FormDef OID="Form.demographics" Name="Demographics" redcap:FormName="demographics">
+        <ItemGroupRef ItemGroupOID="IG.demographics" Mandatory="No"/>
+      </FormDef>
+      <FormDef OID="Form.medications" Name="Medications" redcap:FormName="medications">
+        <ItemGroupRef ItemGroupOID="IG.medications" Mandatory="No"/>
+      </FormDef>
+      <ItemGroupDef OID="IG.demographics" Name="demographics">
+        <ItemRef ItemOID="study_id" Mandatory="No"/>
+        <ItemRef ItemOID="mrn" Mandatory="No"/>
+        <ItemRef ItemOID="sex" Mandatory="No"/>
+        <ItemRef ItemOID="symp___1" Mandatory="No"/>
+        <ItemRef ItemOID="symp___2" Mandatory="No"/>
+        <ItemRef ItemOID="demographics_complete" Mandatory="No"/>
+      </ItemGroupDef>
+      <ItemGroupDef OID="IG.medications" Name="medications">
+        <ItemRef ItemOID="med_name" Mandatory="No"/>
+        <ItemRef ItemOID="visit_dt" Mandatory="No"/>
+        <ItemRef ItemOID="medications_complete" Mandatory="No"/>
+      </ItemGroupDef>
+      <ItemDef OID="study_id" Name="study_id" DataType="text" redcap:Variable="study_id" redcap:FormName="demographics" redcap:FieldType="text" redcap:Identifier="y" redcap:RequiredField="y">
+        <Question><TranslatedText>Study ID</TranslatedText></Question>
+      </ItemDef>
+      <ItemDef OID="mrn" Name="mrn" DataType="integer" redcap:Variable="mrn" redcap:FormName="demographics" redcap:FieldType="text" redcap:TextValidationType="int">
+        <Question><TranslatedText>Medical Record Number</TranslatedText></Question>
+        <RangeCheck SoftHard="Soft" Comparator="GE"><CheckValue>1000</CheckValue></RangeCheck>
+        <RangeCheck SoftHard="Soft" Comparator="LE"><CheckValue>999999</CheckValue></RangeCheck>
+      </ItemDef>
+      <ItemDef OID="sex" Name="sex" DataType="text" redcap:Variable="sex" redcap:FormName="demographics" redcap:FieldType="radio">
+        <Question><TranslatedText>&lt;b&gt;Biological&lt;/b&gt; Sex</TranslatedText></Question>
+        <CodeListRef CodeListOID="sex.choices"/>
+      </ItemDef>
+      <ItemDef OID="symp___1" Name="symp___1" DataType="boolean" redcap:Variable="symp" redcap:FormName="demographics" redcap:FieldType="checkbox" redcap:CheckboxChoices="1, Fever | 2, Cough">
+        <Question><TranslatedText>Symptoms</TranslatedText></Question>
+      </ItemDef>
+      <ItemDef OID="symp___2" Name="symp___2" DataType="boolean" redcap:Variable="symp" redcap:FormName="demographics" redcap:FieldType="checkbox" redcap:CheckboxChoices="1, Fever | 2, Cough">
+        <Question><TranslatedText>Symptoms</TranslatedText></Question>
+      </ItemDef>
+      <ItemDef OID="demographics_complete" Name="demographics_complete" DataType="text" redcap:Variable="demographics_complete" redcap:FormName="demographics" redcap:FieldType="radio">
+        <Question><TranslatedText>Complete?</TranslatedText></Question>
+      </ItemDef>
+      <ItemDef OID="med_name" Name="med_name" DataType="text" redcap:Variable="med_name" redcap:FormName="medications" redcap:FieldType="text" redcap:FieldAnnotation="@READONLY">
+        <Question><TranslatedText>Medication Name</TranslatedText></Question>
+      </ItemDef>
+      <ItemDef OID="visit_dt" Name="visit_dt" DataType="date" redcap:Variable="visit_dt" redcap:FormName="medications" redcap:FieldType="text" redcap:TextValidationType="date_ymd">
+        <Question><TranslatedText>Visit Date</TranslatedText></Question>
+      </ItemDef>
+      <ItemDef OID="medications_complete" Name="medications_complete" DataType="text" redcap:Variable="medications_complete" redcap:FormName="medications" redcap:FieldType="radio">
+        <Question><TranslatedText>Complete?</TranslatedText></Question>
+      </ItemDef>
+      <CodeList OID="sex.choices" Name="sex" DataType="text">
+        <CodeListItem CodedValue="1"><Decode><TranslatedText>Female</TranslatedText></Decode></CodeListItem>
+        <CodeListItem CodedValue="2"><Decode><TranslatedText>Male</TranslatedText></Decode></CodeListItem>
+      </CodeList>
+    </MetaDataVersion>
+  </Study>
+</ODM>
+""",
+        encoding="utf-8",
+    )
+
+    xml_b.write_text(
+        """<?xml version="1.0" encoding="UTF-8"?>
+<ODM xmlns="http://www.cdisc.org/ns/odm/v1.3" xmlns:redcap="https://projectredcap.org" ODMVersion="1.3.1" FileType="Snapshot">
+  <Study OID="Study.B">
+    <GlobalVariables>
+      <StudyName>Registry Site B</StudyName>
+      <redcap:IsLongitudinal>1</redcap:IsLongitudinal>
+      <redcap:HasRepeatingInstrumentsOrEvents>1</redcap:HasRepeatingInstrumentsOrEvents>
+      <redcap:RecordAutonumberingEnabled>0</redcap:RecordAutonumberingEnabled>
+      <redcap:SecondaryUniqueField>study_id</redcap:SecondaryUniqueField>
+      <redcap:CustomRecordLabel>[study_id] - [mrn]</redcap:CustomRecordLabel>
+      <redcap:MissingDataCodes>UNK, Refused | 99, Missing</redcap:MissingDataCodes>
+      <redcap:RepeatingInstrumentsAndEvents>
+        <redcap:RepeatingInstruments>
+          <redcap:RepeatingInstrument redcap:UniqueEventName="followup_arm_1" redcap:RepeatInstrument="medications" redcap:CustomLabel="[med_name] ([visit_dt])"/>
+        </redcap:RepeatingInstruments>
+      </redcap:RepeatingInstrumentsAndEvents>
+      <redcap:SurveysGroup>
+        <redcap:Surveys form_name="demographics" title="Intake Survey A" survey_enabled="0"/>
+      </redcap:SurveysGroup>
+    </GlobalVariables>
+    <MetaDataVersion OID="MDV.B" Name="Site B">
+      <StudyEventDef OID="Event.baseline_arm_1" Name="Baseline" redcap:EventName="Baseline" redcap:UniqueEventName="baseline_arm_1" redcap:ArmNum="1" redcap:ArmName="Arm 1">
+        <FormRef FormOID="Form.demographics"/>
+      </StudyEventDef>
+      <StudyEventDef OID="Event.followup_arm_1" Name="Follow-up" redcap:EventName="Follow-up Visit" redcap:UniqueEventName="followup_arm_1" redcap:ArmNum="1" redcap:ArmName="Arm 1">
+        <FormRef FormOID="Form.medications"/>
+      </StudyEventDef>
+      <FormDef OID="Form.demographics" Name="Demographics" redcap:FormName="demographics"/>
+      <FormDef OID="Form.medications" Name="Medications" redcap:FormName="medications"/>
+      <ItemDef OID="study_id" Name="study_id" DataType="text" redcap:Variable="study_id" redcap:FormName="demographics" redcap:FieldType="text" redcap:Identifier="y" redcap:RequiredField="y">
+        <Question><TranslatedText>Study ID</TranslatedText></Question>
+      </ItemDef>
+      <ItemDef OID="mrn" Name="mrn" DataType="integer" redcap:Variable="mrn" redcap:FormName="demographics" redcap:FieldType="text" redcap:TextValidationType="integer">
+        <Question><TranslatedText>Medical Record Number</TranslatedText></Question>
+        <RangeCheck SoftHard="Soft" Comparator="GE"><CheckValue>2000</CheckValue></RangeCheck>
+        <RangeCheck SoftHard="Soft" Comparator="LE"><CheckValue>999999</CheckValue></RangeCheck>
+      </ItemDef>
+      <ItemDef OID="sex" Name="sex" DataType="text" redcap:Variable="sex" redcap:FormName="demographics" redcap:FieldType="dropdown">
+        <Question><TranslatedText>&lt;b&gt;Biological&lt;/b&gt; Sex</TranslatedText></Question>
+        <CodeListRef CodeListOID="sex.choices"/>
+      </ItemDef>
+      <ItemDef OID="symp___1" Name="symp___1" DataType="boolean" redcap:Variable="symp" redcap:FormName="demographics" redcap:FieldType="checkbox" redcap:CheckboxChoices="1, Fever">
+        <Question><TranslatedText>Symptoms</TranslatedText></Question>
+      </ItemDef>
+      <ItemDef OID="demographics_complete" Name="demographics_complete" DataType="text" redcap:Variable="demographics_complete" redcap:FormName="demographics" redcap:FieldType="radio">
+        <Question><TranslatedText>Complete?</TranslatedText></Question>
+      </ItemDef>
+      <ItemDef OID="med_name" Name="med_name" DataType="text" redcap:Variable="med_name" redcap:FormName="medications" redcap:FieldType="text" redcap:BranchingLogic="[symp(2)] = '1' and [deleted_old_var] != ''" redcap:FieldAnnotation="@READONLY @HIDDEN">
+        <Question><TranslatedText>Medication Name</TranslatedText></Question>
+      </ItemDef>
+      <ItemDef OID="visit_dt" Name="visit_dt" DataType="date" redcap:Variable="visit_dt" redcap:FormName="medications" redcap:FieldType="text" redcap:TextValidationType="date_dmy">
+        <Question><TranslatedText>Visit Date</TranslatedText></Question>
+      </ItemDef>
+      <ItemDef OID="medications_complete" Name="medications_complete" DataType="text" redcap:Variable="medications_complete" redcap:FormName="medications" redcap:FieldType="radio">
+        <Question><TranslatedText>Complete?</TranslatedText></Question>
+      </ItemDef>
+      <CodeList OID="sex.choices" Name="sex" DataType="text">
+        <CodeListItem CodedValue="1"><Decode><TranslatedText>Male</TranslatedText></Decode></CodeListItem>
+        <CodeListItem CodedValue="2"><Decode><TranslatedText>Female</TranslatedText></Decode></CodeListItem>
+      </CodeList>
+    </MetaDataVersion>
+  </Study>
+</ODM>
+""",
+        encoding="utf-8",
+    )
+    return xml_a, xml_b
+
+
+def test_xml_and_cross_format_rules(xml_a: Path, xml_b: Path, td: Path) -> None:
+    sa = parse_dictionary_any(xml_a, label="Site A XML")
+    assert sa["schema_format"] == "redcap_odm_xml_v1"
+    assert sa["field_count"] == 6, f"Expected 6 deduplicated fields (skipping _complete & symp___2 dup), got {sa['field_count']}"
+    assert all(not f["variable_field_name"].endswith("_complete") for f in sa["fields"])
+
+    res = diff_dictionary_files(xml_a, xml_b, label_a="Site A XML", label_b="Site B XML")
+    assert res["meta"]["comparison_mode"] == "xml_vs_xml"
+    pchanges = res["project_changes"]
+    pc_types = {p["change_type"] for p in pchanges}
+    assert "missing_code_recoded" in pc_types
+    assert "missing_code_removed" in pc_types
+    assert "missing_code_added" in pc_types
+    assert "event_form_removed" in pc_types
+    assert "repeating_config_removed" in pc_types
+    assert "repeating_config_added" in pc_types
+    assert "survey_status_changed" in pc_types
+    assert any(c["variable_name"] == "mrn" and c["change_type"] == "validation_bounds_tightened" for c in res["changes"])
+    assert any(c["variable_name"] == "visit_dt" and c["change_type"] == "validation_format_mismatch" for c in res["changes"])
+    assert any(b["target_reference"] == "[symp(2)]" for b in res["broken_references"])
+    assert res["summary"]["project_changes_count"] == len(pchanges)
+
+    # Cross-format CSV vs XML: matching fields against identical CSV yields zero false _complete noise
+    matching_csv = td / "site_a_csv.csv"
+    rows = []
+    for f in sa["fields"]:
+        rows.append([f.get(col, "") for col in ("variable_field_name", "form_name", "section_header", "field_type", "field_label", "choices_calculations_or_slider_labels", "field_note", "text_validation_type_or_show_slider_number", "text_validation_min", "text_validation_max", "identifier", "branching_logic", "required_field", "custom_alignment", "question_number", "matrix_group_name", "matrix_ranking", "field_annotation")])
+    _write_csv(matching_csv, UI_HEADERS, rows, encoding="utf-8")
+    cross_same = diff_dictionary_files(matching_csv, xml_a, label_a="CSV A", label_b="XML A")
+    assert cross_same["meta"]["comparison_mode"] == "csv_vs_xml"
+    assert cross_same["summary"]["total_changes"] == 0, cross_same["changes"]
+
+    # DOCTYPE / ENTITY security guard in Python
+    xxe_payload = '<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY bar "baz">]><ODM><Study><MetaDataVersion/></Study></ODM>'
+    try:
+        parse_dictionary_xml(xxe_payload, label="xxe.xml", is_text=True)
+        raise AssertionError("Expected ValueError for DOCTYPE XML")
+    except ValueError as exc:
+        assert "DOCTYPE" in str(exc) or "ENTITY" in str(exc)
+
+    # Offline safety on XML HTML report
+    html_rep = render_diff_html(res)
+    bad_refs = re.findall(r"""(?:https?://|//cdn\.|@import\s+url)""", html_rep, flags=re.IGNORECASE)
+    assert not bad_refs, f"External URLs found in XML HTML report: {bad_refs}"
+
+
+def test_python_vs_js_parity(dict_a: Path, dict_b: Path, cp_a: Path, cp_b: Path, xml_a: Path, xml_b: Path, td: Path) -> None:
     html_text = HTML_PATH.read_text(encoding="utf-8")
     engines_js = _extract_js_engines(html_text)
     scenarios = [
@@ -306,10 +518,77 @@ def test_python_vs_js_parity(dict_a: Path, dict_b: Path, cp_a: Path, cp_b: Path,
             "ignore_whitespace_html": False,
             "ignore_same_form_reorder": False,
         },
+        {
+            "name": "odm_xml_vs_xml",
+            "path_a": str(xml_a),
+            "path_b": str(xml_b),
+            "label_a": "Site A XML",
+            "label_b": "Site B XML",
+            "filename_a": xml_a.name,
+            "filename_b": xml_b.name,
+            "ignore_whitespace_html": False,
+            "ignore_same_form_reorder": False,
+        },
+        {
+            "name": "cross_csv_vs_xml",
+            "path_a": str(td / "site_a_csv.csv"),
+            "path_b": str(xml_b),
+            "label_a": "CSV A",
+            "label_b": "XML B",
+            "filename_a": "site_a_csv.csv",
+            "filename_b": xml_b.name,
+            "ignore_whitespace_html": False,
+            "ignore_same_form_reorder": False,
+        },
     ]
 
-    js_results = _run_js_diff_batch(engines_js, scenarios, td)
-    for sc, js_res in zip(scenarios, js_results):
+    # Use parseDictionaryAnyText in JS harness
+    harness_path = td / "dict_diff_parity_v2.mjs"
+    scenarios_path = td / "dict_diff_scenarios_v2.json"
+    scenarios_path.write_text(json.dumps(scenarios), encoding="utf-8")
+    code = (
+        'import fs from "node:fs";\n'
+        + engines_js
+        + "\n"
+        + """
+const scenarios = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+const results = [];
+for (const sc of scenarios) {
+  const bytesA = fs.readFileSync(sc.path_a);
+  const bytesB = fs.readFileSync(sc.path_b);
+  const textA = globalThis.RedcapEngine.decodeBytes(bytesA);
+  const textB = globalThis.RedcapEngine.decodeBytes(bytesB);
+  const schemaA = globalThis.RedcapDictDiff.parseDictionaryAnyText(textA, sc.label_a, sc.filename_a);
+  const schemaB = globalThis.RedcapDictDiff.parseDictionaryAnyText(textB, sc.label_b, sc.filename_b);
+  const diff = globalThis.RedcapDictDiff.diffDictionaries(schemaA, schemaB, {
+    ignore_whitespace_html: Boolean(sc.ignore_whitespace_html),
+    ignore_same_form_reorder: Boolean(sc.ignore_same_form_reorder),
+  });
+  const csvText = globalThis.RedcapDictDiff.renderDiffCsv(diff);
+  const htmlText = globalThis.RedcapDictDiff.renderDiffHtml(diff, "2026-12-15 15:00");
+  results.push({ schemaA, schemaB, diff, csvText, htmlText });
+}
+let doctypeBlocked = false;
+try {
+  globalThis.RedcapDictDiff.parseDictionaryXmlText('<!DOCTYPE foo><ODM><Study><MetaDataVersion/></Study></ODM>', 'bad.xml', 'bad.xml');
+} catch (_e) {
+  doctypeBlocked = true;
+}
+process.stdout.write(JSON.stringify({ results, doctypeBlocked }));
+"""
+    )
+    harness_path.write_text(code, encoding="utf-8")
+    proc = subprocess.run(
+        ["node", str(harness_path), str(scenarios_path)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    parsed_out = json.loads(proc.stdout)
+    assert parsed_out["doctypeBlocked"] is True, "JS XML parser failed to reject DOCTYPE"
+
+    for sc, js_res in zip(scenarios, parsed_out["results"]):
         py_diff = diff_dictionary_files(
             sc["path_a"],
             sc["path_b"],
@@ -319,8 +598,8 @@ def test_python_vs_js_parity(dict_a: Path, dict_b: Path, cp_a: Path, cp_b: Path,
             ignore_same_form_reorder=sc["ignore_same_form_reorder"],
         )
         js_diff = js_res["diff"]
-        for key in ("meta", "summary", "form_summary", "probable_renames", "broken_references", "changes", "warnings"):
-            assert py_diff[key] == js_diff[key], f"[{sc['name']}] Python vs JS mismatch on '{key}'"
+        for key in ("meta", "summary", "form_summary", "project_changes", "probable_renames", "broken_references", "changes", "warnings"):
+            assert py_diff[key] == js_diff[key], f"[{sc['name']}] Python vs JS mismatch on '{key}':\nPY={py_diff[key]}\nJS={js_diff[key]}"
 
         py_csv = render_diff_csv(py_diff)
         assert py_csv == js_res["csvText"], f"[{sc['name']}] Diff CSV byte-for-byte mismatch between Python and JS"
@@ -427,6 +706,41 @@ def test_http_endpoints(dict_a: Path, dict_b: Path, require_live_socket: bool) -
         th.join(timeout=2)
 
 
+def test_http_xml_upload(xml_a: Path, xml_b: Path) -> None:
+    app = RedcapGuiApp(HTML_PATH)
+    try:
+        st, _h, body = app.handle_post(
+            "/api/dict/upload",
+            {"X-Redcap-Token": app.token, "X-Filename": xml_a.name},
+            xml_a.read_bytes(),
+        )
+        assert st == 200
+        up_a = json.loads(body)
+        assert up_a["schema_format"] == "redcap_odm_xml_v1"
+        assert up_a["event_count"] == 2
+        assert up_a["field_count"] == 6
+
+        st, _h, body = app.handle_post(
+            "/api/dict/upload",
+            {"X-Redcap-Token": app.token, "X-Filename": xml_b.name},
+            xml_b.read_bytes(),
+        )
+        assert st == 200
+        up_b = json.loads(body)
+
+        st, _h, body = app.handle_post(
+            "/api/dict/diff",
+            {"X-Redcap-Token": app.token},
+            json.dumps({"file_key_a": up_a["file_key"], "file_key_b": up_b["file_key"]}).encode("utf-8"),
+        )
+        assert st == 200
+        res = json.loads(body)
+        assert res["meta"]["comparison_mode"] == "xml_vs_xml"
+        assert res["summary"]["project_changes_count"] > 0
+    finally:
+        app.cleanup()
+
+
 def test_cli_and_mcp(dict_a: Path, dict_b: Path, td: Path) -> None:
     cli_html = td / "cli_report.html"
     cli_csv = td / "cli_diff.csv"
@@ -454,6 +768,7 @@ def test_cli_and_mcp(dict_a: Path, dict_b: Path, td: Path) -> None:
 
     mcp_html = td / "mcp_report.html"
     mcp_csv = td / "mcp_diff.csv"
+    mcp_xml_html = td / "mcp_xml_report.html"
     reqs = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}},
         {"jsonrpc": "2.0", "method": "notifications/initialized"},
@@ -473,6 +788,21 @@ def test_cli_and_mcp(dict_a: Path, dict_b: Path, td: Path) -> None:
                 },
             },
         },
+        {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "diff_redcap_dictionaries",
+                "arguments": {
+                    "dict_a_path": str(td / "site_a_odm.xml"),
+                    "dict_b_path": str(td / "site_b_odm.xml"),
+                    "label_a": "MCP XML A",
+                    "label_b": "MCP XML B",
+                    "html_output_path": str(mcp_xml_html),
+                },
+            },
+        },
     ]
     proc = subprocess.run(
         [sys.executable, "-u", str(MCP_SCRIPT)],
@@ -482,12 +812,16 @@ def test_cli_and_mcp(dict_a: Path, dict_b: Path, td: Path) -> None:
         check=True,
     )
     resps = [json.loads(line) for line in proc.stdout.strip().splitlines()]
-    assert len(resps) == 2
+    assert len(resps) == 3
     assert resps[1]["result"]["isError"] is False
     mcp_payload = json.loads(resps[1]["result"]["content"][0]["text"])
     assert mcp_payload["meta"]["label_a"] == "MCP DB A"
     assert mcp_payload["summary"]["probable_rename_count"] >= 1
     assert mcp_html.is_file() and mcp_csv.is_file()
+    mcp_xml_payload = json.loads(resps[2]["result"]["content"][0]["text"])
+    assert mcp_xml_payload["meta"]["comparison_mode"] == "xml_vs_xml"
+    assert mcp_xml_payload["summary"]["project_changes_count"] > 0
+    assert mcp_xml_html.is_file()
 
 
 def main() -> int:
@@ -498,12 +832,15 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as tmp:
         td = Path(tmp)
         dict_a, dict_b, cp_a, cp_b = _build_rich_pair(td)
+        xml_a, xml_b = _build_xml_pair(td)
         test_semantic_rules(dict_a, dict_b, cp_a, cp_b)
-        test_python_vs_js_parity(dict_a, dict_b, cp_a, cp_b, td)
+        test_xml_and_cross_format_rules(xml_a, xml_b, td)
+        test_python_vs_js_parity(dict_a, dict_b, cp_a, cp_b, xml_a, xml_b, td)
         test_http_endpoints(dict_a, dict_b, require_live_socket=args.require_live_socket)
+        test_http_xml_upload(xml_a, xml_b)
         test_cli_and_mcp(dict_a, dict_b, td)
 
-    print("ALL DICT DIFF & PARITY TESTS PASSED (semantic rules + offline HTML/CSV + Python-vs-JS parity + HTTP + CLI + MCP)")
+    print("ALL DICT DIFF & PARITY TESTS PASSED (CSV + CDISC ODM XML + offline HTML/CSV + Python-vs-JS parity + HTTP + CLI + MCP)")
     return 0
 
 

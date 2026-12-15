@@ -747,9 +747,10 @@
   <div id="panel-dict-diff" class="hidden">
     <section class="card">
       <div class="card-header">
-        <h2 class="step-title"><span class="step-num">1</span> Compare Two REDCap Data Dictionaries (CSV / TSV)</h2>
+        <h2 class="step-title"><span class="step-num">1</span> Compare Two REDCap Data Dictionaries (CSV / TSV / ODM XML)</h2>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          <button id="btn-load-sample-dicts" class="btn btn-sm" type="button">Try Sample Dictionaries</button>
+          <button id="btn-load-sample-dicts" class="btn btn-sm" type="button">Try Sample CSVs</button>
+          <button id="btn-load-sample-xmls" class="btn btn-sm" type="button">Try Sample XMLs</button>
           <button id="btn-run-dict-diff" class="btn btn-primary" type="button" disabled>Compare Dictionaries</button>
         </div>
       </div>
@@ -765,9 +766,9 @@
             <input id="dict-label-a" type="text" class="input" style="width:100%;" placeholder="e.g. Hospital A / Production v1">
           </div>
           <div id="dict-drop-a" class="dropzone" tabindex="0" role="button" aria-label="Choose or drop Baseline REDCap Data Dictionary">
-            <strong>Drop Baseline Dictionary (A) CSV/TSV</strong>
-            <span>Supports REDCap UI 18-col &amp; API snake_case exports</span>
-            <input id="dict-file-a" type="file" accept=".csv,.tsv,.txt" class="hidden">
+            <strong>Drop Baseline Dictionary (A) CSV / TSV / ODM XML</strong>
+            <span>Supports REDCap UI 18-col CSV, API snake_case CSV &amp; Metadata-Only XML</span>
+            <input id="dict-file-a" type="file" accept=".csv,.tsv,.txt,.xml" class="hidden">
           </div>
           <details id="dict-python-path-a" class="hidden">
             <summary>Or load from local file path (Python Engine)</summary>
@@ -788,9 +789,9 @@
             <input id="dict-label-b" type="text" class="input" style="width:100%;" placeholder="e.g. Hospital B / Staging v2">
           </div>
           <div id="dict-drop-b" class="dropzone" tabindex="0" role="button" aria-label="Choose or drop Target REDCap Data Dictionary">
-            <strong>Drop Target Dictionary (B) CSV/TSV</strong>
-            <span>Supports REDCap UI 18-col &amp; API snake_case exports</span>
-            <input id="dict-file-b" type="file" accept=".csv,.tsv,.txt" class="hidden">
+            <strong>Drop Target Dictionary (B) CSV / TSV / ODM XML</strong>
+            <span>Supports REDCap UI 18-col CSV, API snake_case CSV &amp; Metadata-Only XML</span>
+            <input id="dict-file-b" type="file" accept=".csv,.tsv,.txt,.xml" class="hidden">
           </div>
           <details id="dict-python-path-b" class="hidden">
             <summary>Or load from local file path (Python Engine)</summary>
@@ -824,8 +825,8 @@
           </div>
         </div>
 
-        <div class="banner banner-warn">
-          <span><strong>Cross-Database Scope Notice:</strong> 18-column REDCap Data Dictionary CSVs compare fields, forms, choice codes, validations, branching logic, calculations, PHI flags, matrices, and action tags. Longitudinal <em>Arms &amp; Events</em>, <em>Repeating Instruments</em>, and <em>Missing Data Codes</em> live in Project Setup / Metadata XML.</span>
+        <div id="diff-scope-notice" class="banner banner-warn">
+          <span id="diff-scope-notice-text"><strong>Cross-Database Scope Notice:</strong> 18-column REDCap Data Dictionary CSVs compare fields, forms, choice codes, validations, branching logic, calculations, PHI flags, matrices, and action tags. Longitudinal <em>Arms &amp; Events</em>, <em>Repeating Instruments</em>, and <em>Missing Data Codes</em> require REDCap Metadata XML.</span>
         </div>
 
         <div id="diff-warnings-box" class="banner banner-err hidden"></div>
@@ -837,6 +838,20 @@
           <div class="stat-box"><div class="stat-label">Low</div><div id="diff-kpi-low" class="stat-val" style="color:#475569;">0</div></div>
           <div class="stat-box"><div class="stat-label">Probable Renames</div><div id="diff-kpi-renames" class="stat-val">0</div></div>
           <div class="stat-box"><div class="stat-label">Broken Refs</div><div id="diff-kpi-broken" class="stat-val" style="color:var(--red);">0</div></div>
+          <div class="stat-box"><div class="stat-label">Project Changes</div><div id="diff-kpi-project" class="stat-val">0</div></div>
+        </div>
+      </section>
+
+      <section id="diff-project-box" class="card hidden">
+        <div class="card-header">
+          <h2 class="step-title">Project-Level Metadata &amp; Topology Changes</h2>
+          <span class="muted" style="font-size:12px;">Arms, events, event-form designations, repeating instruments/events, surveys, missing data codes</span>
+        </div>
+        <div class="table-wrap" style="max-height:280px;">
+          <table>
+            <thead><tr><th>Severity</th><th>Scope</th><th>Change Type</th><th>Target</th><th>Baseline (A)</th><th>Target (B)</th><th>Impact Summary</th></tr></thead>
+            <tbody id="diff-project-tbody"></tbody>
+          </table>
         </div>
       </section>
 
@@ -2182,7 +2197,576 @@
       forms,
       fields,
       warnings,
+      project_metadata: null,
     };
+  }
+
+  function decodeXmlEntities(s) {
+    return String(s || "").replace(/&(?:#(\d+)|#x([0-9a-fA-F]+)|([A-Za-z]+));/g, (full, dec, hex, named) => {
+      if (dec) {
+        const cp = parseInt(dec, 10);
+        return Number.isFinite(cp) ? String.fromCodePoint(cp) : full;
+      }
+      if (hex) {
+        const cp = parseInt(hex, 16);
+        return Number.isFinite(cp) ? String.fromCodePoint(cp) : full;
+      }
+      if (named === "lt") return "<";
+      if (named === "gt") return ">";
+      if (named === "amp") return "&";
+      if (named === "quot") return '"';
+      if (named === "apos") return "'";
+      return full;
+    });
+  }
+
+  function xmlLocalName(name) {
+    const s = String(name || "");
+    const cIdx = s.lastIndexOf(":");
+    return cIdx !== -1 ? s.slice(cIdx + 1) : s;
+  }
+
+  function parseXmlSimple(xmlText, filename) {
+    if (/<!\s*(?:DOCTYPE|ENTITY)\b/i.test(xmlText)) {
+      throw new Error("XML DOCTYPE/ENTITY declarations are rejected for security.");
+    }
+    const text = normNl(xmlText).replace(/^\uFEFF/, "");
+    const len = text.length;
+    let i = 0;
+    const rootStub = { tag: "__root__", local: "__root__", attrs: Object.create(null), textParts: [], children: [] };
+    const stack = [rootStub];
+
+    while (i < len) {
+      const lt = text.indexOf("<", i);
+      if (lt === -1) {
+        const tail = text.slice(i);
+        if (tail) stack[stack.length - 1].textParts.push(decodeXmlEntities(tail));
+        break;
+      }
+      if (lt > i) {
+        stack[stack.length - 1].textParts.push(decodeXmlEntities(text.slice(i, lt)));
+      }
+      if (text.startsWith("<!--", lt)) {
+        const endC = text.indexOf("-->", lt + 4);
+        if (endC === -1) throw new Error("Invalid XML in '" + filename + "': unclosed comment");
+        i = endC + 3;
+        continue;
+      }
+      if (text.startsWith("<![CDATA[", lt)) {
+        const endCd = text.indexOf("]]>", lt + 9);
+        if (endCd === -1) throw new Error("Invalid XML in '" + filename + "': unclosed CDATA");
+        stack[stack.length - 1].textParts.push(text.slice(lt + 9, endCd));
+        i = endCd + 3;
+        continue;
+      }
+      if (text.startsWith("<?", lt)) {
+        const endPi = text.indexOf("?>", lt + 2);
+        if (endPi === -1) throw new Error("Invalid XML in '" + filename + "': unclosed processing instruction");
+        i = endPi + 2;
+        continue;
+      }
+      if (text.startsWith("</", lt)) {
+        const gt = text.indexOf(">", lt + 2);
+        if (gt === -1) throw new Error("Invalid XML in '" + filename + "': unclosed end tag");
+        const closeName = text.slice(lt + 2, gt).trim();
+        if (stack.length <= 1 || stack[stack.length - 1].tag !== closeName) {
+          throw new Error("Invalid XML in '" + filename + "': mismatched closing tag '</" + closeName + ">'");
+        }
+        stack.pop();
+        i = gt + 1;
+        continue;
+      }
+
+      // Opening tag
+      let j = lt + 1;
+      while (j < len && !/[\s/>]/.test(text[j])) j += 1;
+      const tagName = text.slice(lt + 1, j);
+      if (!tagName) throw new Error("Invalid XML in '" + filename + "': empty tag name");
+
+      const attrs = Object.create(null);
+      let selfClose = false;
+      while (j < len) {
+        while (j < len && /\s/.test(text[j])) j += 1;
+        if (j >= len) throw new Error("Invalid XML in '" + filename + "': unclosed start tag <" + tagName + ">");
+        if (text.startsWith("/>", j)) {
+          selfClose = true;
+          j += 2;
+          break;
+        }
+        if (text[j] === ">") {
+          j += 1;
+          break;
+        }
+        const aStart = j;
+        while (j < len && !/[\s=/>]/.test(text[j])) j += 1;
+        const attrName = text.slice(aStart, j);
+        while (j < len && /\s/.test(text[j])) j += 1;
+        let attrVal = "";
+        if (text[j] === "=") {
+          j += 1;
+          while (j < len && /\s/.test(text[j])) j += 1;
+          const q = text[j];
+          if (q === '"' || q === "'") {
+            j += 1;
+            const vStart = j;
+            const qEnd = text.indexOf(q, j);
+            if (qEnd === -1) throw new Error("Invalid XML in '" + filename + "': unclosed attribute quote");
+            attrVal = decodeXmlEntities(text.slice(vStart, qEnd));
+            j = qEnd + 1;
+          } else {
+            const vStart = j;
+            while (j < len && !/[\s/>]/.test(text[j])) j += 1;
+            attrVal = decodeXmlEntities(text.slice(vStart, j));
+          }
+        }
+        if (attrName) attrs[attrName] = normNl(attrVal);
+      }
+
+      const node = {
+        tag: tagName,
+        local: xmlLocalName(tagName),
+        attrs,
+        textParts: [],
+        children: [],
+      };
+      stack[stack.length - 1].children.push(node);
+      if (!selfClose) stack.push(node);
+      i = j;
+    }
+
+    if (stack.length !== 1 || rootStub.children.length === 0) {
+      throw new Error("Invalid XML in '" + filename + "': malformed root document");
+    }
+    return rootStub.children[0];
+  }
+
+  function xmlAttr(node, name) {
+    if (!node || !node.attrs) return "";
+    if (name in node.attrs) return String(node.attrs[name]);
+    for (const [k, v] of Object.entries(node.attrs)) {
+      if (xmlLocalName(k) === name) return String(v);
+    }
+    return "";
+  }
+
+  function xmlIterText(node, acc) {
+    if (!node) return;
+    if (node.textParts && node.textParts.length) acc.push(node.textParts.join(""));
+    for (const ch of node.children || []) xmlIterText(ch, acc);
+  }
+
+  function xmlText(node) {
+    if (!node) return "";
+    const acc = [];
+    xmlIterText(node, acc);
+    return normNl(acc.join("")).trim();
+  }
+
+  function xmlDescendants(node, out) {
+    const res = out || [];
+    for (const ch of node.children || []) {
+      res.push(ch);
+      xmlDescendants(ch, res);
+    }
+    return res;
+  }
+
+  function boolFlag(raw) {
+    return ["1", "true", "yes", "y"].includes(String(raw || "").trim().toLowerCase());
+  }
+
+  function parseDictionaryXmlText(rawText, label, filename) {
+    const clean = normNl(rawText).replace(/^\uFEFF/, "");
+    const fname = filename || label || "project_metadata.xml";
+    const rootNode = parseXmlSimple(clean, fname);
+
+    const studyEl = (rootNode.children || []).find((ch) => ch.local === "Study") || null;
+    if (!studyEl) {
+      throw new Error("'" + fname + "' does not appear to be a CDISC ODM XML file (missing <Study>).");
+    }
+    let gvEl = null;
+    let mdvEl = null;
+    for (const ch of studyEl.children || []) {
+      if (ch.local === "GlobalVariables" && !gvEl) gvEl = ch;
+      else if (ch.local === "MetaDataVersion") mdvEl = ch;
+    }
+    if (!mdvEl) {
+      throw new Error("'" + fname + "' is missing <MetaDataVersion> inside <Study>.");
+    }
+
+    const warnings = [];
+    let studyName = "";
+    let isLongitudinal = false;
+    let hasRepeating = false;
+    let recordAutonumbering = false;
+    let secondaryUniqueField = "";
+    let customRecordLabel = "";
+    let missingDataCodesRaw = "";
+    const repeatingEvents = [];
+    const repeatingInstruments = [];
+    const surveys = Object.create(null);
+
+    if (gvEl) {
+      for (const child of gvEl.children || []) {
+        const loc = child.local;
+        const txt = xmlText(child);
+        if (loc === "StudyName") studyName = txt;
+        else if (loc === "IsLongitudinal") isLongitudinal = boolFlag(txt);
+        else if (loc === "HasRepeatingInstrumentsOrEvents") hasRepeating = boolFlag(txt);
+        else if (loc === "RecordAutonumberingEnabled") recordAutonumbering = boolFlag(txt);
+        else if (loc === "SecondaryUniqueField") secondaryUniqueField = txt;
+        else if (loc === "CustomRecordLabel") customRecordLabel = txt;
+        else if (loc === "MissingDataCodes") missingDataCodesRaw = txt;
+        else if (loc === "RepeatingInstrumentsAndEvents") {
+          for (const sub of xmlDescendants(child)) {
+            if (sub.local === "RepeatingEvent") {
+              const uev = (xmlAttr(sub, "UniqueEventName") || xmlAttr(sub, "unique_event_name")).trim();
+              const clbl = (xmlAttr(sub, "CustomLabel") || xmlAttr(sub, "custom_label")).trim();
+              if (uev) repeatingEvents.push({ unique_event_name: uev, custom_label: clbl });
+            } else if (sub.local === "RepeatingInstrument") {
+              const uev = (xmlAttr(sub, "UniqueEventName") || xmlAttr(sub, "unique_event_name")).trim();
+              const rinst = (xmlAttr(sub, "RepeatInstrument") || xmlAttr(sub, "FormName") || xmlAttr(sub, "form_name")).trim();
+              const clbl = (xmlAttr(sub, "CustomLabel") || xmlAttr(sub, "custom_label")).trim();
+              if (rinst) repeatingInstruments.push({ unique_event_name: uev, form_name: rinst, custom_label: clbl });
+            }
+          }
+        } else if (loc === "SurveysGroup") {
+          for (const sub of xmlDescendants(child)) {
+            if (sub.local === "Surveys") {
+              const sform = (xmlAttr(sub, "form_name") || xmlAttr(sub, "FormName")).trim();
+              if (sform) {
+                const stitle = (xmlAttr(sub, "title") || xmlAttr(sub, "Title")).trim();
+                const sen = xmlAttr(sub, "survey_enabled");
+                surveys[sform] = { form_name: sform, title: stitle, survey_enabled: sen === "" ? true : boolFlag(sen) };
+              }
+            }
+          }
+        }
+      }
+    }
+
+    const formDefs = [];
+    const studyEventDefs = [];
+    const itemGroupDefs = Object.create(null);
+    const itemDefs = [];
+    const codelists = Object.create(null);
+
+    for (const child of mdvEl.children || []) {
+      const loc = child.local;
+      if (loc === "StudyEventDef") studyEventDefs.push(child);
+      else if (loc === "FormDef") formDefs.push(child);
+      else if (loc === "ItemGroupDef") {
+        const igOid = xmlAttr(child, "OID").trim();
+        if (igOid) itemGroupDefs[igOid] = child;
+      } else if (loc === "ItemDef") itemDefs.push(child);
+      else if (loc === "CodeList") {
+        const clOid = xmlAttr(child, "OID").trim();
+        if (clOid) {
+          const clItems = [];
+          for (const cli of child.children || []) {
+            if (cli.local === "CodeListItem") {
+              const cval = xmlAttr(cli, "CodedValue").trim();
+              let clabel = "";
+              for (const sub of cli.children || []) {
+                if (sub.local === "Decode") {
+                  for (const tt of sub.children || []) {
+                    if (tt.local === "TranslatedText") { clabel = xmlText(tt); break; }
+                  }
+                  break;
+                }
+              }
+              clItems.push([cval, clabel]);
+            }
+          }
+          codelists[clOid] = clItems;
+        }
+      }
+    }
+
+    const formOidToName = Object.create(null);
+    const formsDeclared = [];
+    const formsDeclaredSeen = new Set();
+    const igOidToForm = Object.create(null);
+    const orderedItemOids = [];
+    const itemOidToForm = Object.create(null);
+
+    for (const fd of formDefs) {
+      const fOid = xmlAttr(fd, "OID").trim();
+      const fName = (xmlAttr(fd, "FormName") || xmlAttr(fd, "Name") || fOid).trim();
+      if (fOid) formOidToName[fOid] = fName;
+      if (fName && !formsDeclaredSeen.has(fName)) {
+        formsDeclaredSeen.add(fName);
+        formsDeclared.push(fName);
+      }
+      for (const sub of fd.children || []) {
+        if (sub.local === "ItemGroupRef") {
+          const igOid = xmlAttr(sub, "ItemGroupOID").trim();
+          if (igOid) {
+            if (!(igOid in igOidToForm)) igOidToForm[igOid] = fName;
+            const igEl = itemGroupDefs[igOid];
+            if (igEl) {
+              for (const iref of igEl.children || []) {
+                if (iref.local === "ItemRef") {
+                  const iOid = xmlAttr(iref, "ItemOID").trim();
+                  if (iOid) {
+                    if (!(iOid in itemOidToForm)) itemOidToForm[iOid] = fName;
+                    orderedItemOids.push(iOid);
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    for (const [igOid, igEl] of Object.entries(itemGroupDefs)) {
+      const fName = (xmlAttr(igEl, "FormName") || igOidToForm[igOid] || "").trim();
+      for (const iref of igEl.children || []) {
+        if (iref.local === "ItemRef") {
+          const iOid = xmlAttr(iref, "ItemOID").trim();
+          if (iOid) {
+            if (fName && !(iOid in itemOidToForm)) itemOidToForm[iOid] = fName;
+            if (!orderedItemOids.includes(iOid)) orderedItemOids.push(iOid);
+          }
+        }
+      }
+    }
+
+    const events = [];
+    const armsMap = Object.create(null);
+    const arms = [];
+    const eventFormMappings = Object.create(null);
+    for (const sed of studyEventDefs) {
+      const eOid = xmlAttr(sed, "OID").trim();
+      const uev = (xmlAttr(sed, "UniqueEventName") || xmlAttr(sed, "Name") || eOid).trim();
+      const ename = (xmlAttr(sed, "EventName") || xmlAttr(sed, "Name") || uev).trim();
+      const armNum = (xmlAttr(sed, "ArmNum") || "1").trim();
+      const armName = (xmlAttr(sed, "ArmName") || ("Arm " + armNum)).trim();
+      if (!(armNum in armsMap)) {
+        armsMap[armNum] = armName;
+        arms.push({ arm_num: armNum, arm_name: armName });
+      }
+      const mappedForms = [];
+      const mappedSeen = new Set();
+      for (const sub of sed.children || []) {
+        if (sub.local === "FormRef") {
+          const fOid = xmlAttr(sub, "FormOID").trim();
+          const fn = formOidToName[fOid] || fOid;
+          if (fn && !mappedSeen.has(fn)) {
+            mappedSeen.add(fn);
+            mappedForms.push(fn);
+          }
+        }
+      }
+      events.push({
+        unique_event_name: uev,
+        event_name: ename,
+        arm_num: armNum,
+        arm_name: armName,
+        day_offset: xmlAttr(sed, "DayOffset").trim(),
+        offset_min: xmlAttr(sed, "OffsetMin").trim(),
+        offset_max: xmlAttr(sed, "OffsetMax").trim(),
+        forms: mappedForms,
+      });
+      eventFormMappings[uev] = mappedForms;
+    }
+
+    if (events.length > 1 || arms.length > 1) isLongitudinal = true;
+    if (repeatingEvents.length > 0 || repeatingInstruments.length > 0) hasRepeating = true;
+
+    const orderRank = Object.create(null);
+    orderedItemOids.forEach((oid, idx) => {
+      if (!(oid in orderRank)) orderRank[oid] = idx;
+    });
+    let itemDefsSorted = itemDefs;
+    if (orderedItemOids.length > 0) {
+      itemDefsSorted = itemDefs
+        .map((it, idx) => ({ it, idx, rk: (xmlAttr(it, "OID").trim() in orderRank ? orderRank[xmlAttr(it, "OID").trim()] : 99999999) }))
+        .sort((a, b) => (a.rk - b.rk) || (a.idx - b.idx))
+        .map((x) => x.it);
+    }
+
+    const dispLabel = (label || "").trim() || fname;
+    const fields = [];
+    const fieldsByVar = Object.create(null);
+    const forms = [];
+    const formsSeen = new Set();
+    const formCounters = Object.create(null);
+
+    for (const it of itemDefsSorted) {
+      const oid = xmlAttr(it, "OID").trim();
+      const varName = (xmlAttr(it, "Variable") || xmlAttr(it, "Name") || oid).trim();
+      if (!varName) continue;
+      const frm = (xmlAttr(it, "FormName") || itemOidToForm[oid] || "").trim();
+      let ftype = xmlAttr(it, "FieldType").trim().toLowerCase();
+      if (!ftype) ftype = "text";
+
+      if (frm && varName === frm + "_complete" && (oid === frm + "_complete" || ftype === "" || ftype === "radio" || ftype === "dropdown")) {
+        continue;
+      }
+
+      let fieldLabel = "";
+      let clOid = "";
+      let vmin = "";
+      let vmax = "";
+      for (const sub of it.children || []) {
+        if (sub.local === "Question") {
+          for (const tt of sub.children || []) {
+            if (tt.local === "TranslatedText") { fieldLabel = xmlText(tt); break; }
+          }
+        } else if (sub.local === "CodeListRef" && !clOid) {
+          clOid = xmlAttr(sub, "CodeListOID").trim();
+        } else if (sub.local === "RangeCheck") {
+          const comp = xmlAttr(sub, "Comparator").trim().toUpperCase();
+          let cval = "";
+          for (const cv of sub.children || []) {
+            if (cv.local === "CheckValue") { cval = xmlText(cv); break; }
+          }
+          if ((comp === "GE" || comp === "GT") && cval && !vmin) vmin = cval;
+          else if ((comp === "LE" || comp === "LT") && cval && !vmax) vmax = cval;
+        }
+      }
+
+      if (varName in fieldsByVar) {
+        const existing = fieldsByVar[varName];
+        if (existing.field_type === "checkbox" && ftype === "checkbox") {
+          if (existing.choices.length === 0 && oid.includes("___")) {
+            const cbCode = oid.split("___", 2)[1].trim();
+            existing.choices.push({ code: cbCode, label: fieldLabel, index: existing.choices.length });
+            existing.choices_calculations_or_slider_labels = existing.choices
+              .map((c) => (c.label ? (c.code + ", " + c.label) : c.code))
+              .join(" | ");
+          }
+          continue;
+        }
+        warnings.push("Duplicate variable '" + varName + "' in XML '" + fname + "' (kept first).");
+        continue;
+      }
+
+      let choicesRaw = "";
+      if (ftype === "calc" || ftype === "sql") {
+        choicesRaw = xmlAttr(it, "Calculation").trim();
+      } else if (ftype === "slider") {
+        choicesRaw = xmlAttr(it, "SliderLabels").trim();
+      } else if (ftype === "checkbox") {
+        choicesRaw = xmlAttr(it, "CheckboxChoices").trim();
+        if (!choicesRaw && oid.includes("___")) {
+          const cbCode = oid.split("___", 2)[1].trim();
+          choicesRaw = fieldLabel ? (cbCode + ", " + fieldLabel) : cbCode;
+        }
+      } else if (ftype === "radio" || ftype === "dropdown") {
+        if (clOid && clOid in codelists) {
+          choicesRaw = codelists[clOid].map(([c, lbl]) => (lbl ? (c + ", " + lbl) : c)).join(" | ");
+        } else {
+          choicesRaw = (xmlAttr(it, "SelectChoices") || xmlAttr(it, "CheckboxChoices")).trim();
+        }
+      }
+
+      let vtype = xmlAttr(it, "TextValidationType").trim();
+      if (vtype.toLowerCase() === "int") vtype = "integer";
+      if (ftype === "slider" && !vtype && boolFlag(xmlAttr(it, "ShowSliderNumber"))) vtype = "y";
+      else if (ftype === "dropdown" && !vtype && boolFlag(xmlAttr(it, "Autocomplete"))) vtype = "autocomplete";
+
+      const idFlag = boolFlag(xmlAttr(it, "Identifier")) ? "y" : "";
+      const reqFlag = boolFlag(xmlAttr(it, "RequiredField")) ? "y" : "";
+      const annotationRaw = xmlAttr(it, "FieldAnnotation").trim();
+
+      if (frm && !formsSeen.has(frm)) {
+        formsSeen.add(frm);
+        forms.push(frm);
+      }
+      const formIdx = (formCounters[frm] || 0) + 1;
+      formCounters[frm] = formIdx;
+
+      const choices = CHOICE_TYPES.has(ftype) ? parseChoices(choicesRaw) : [];
+      if (CHOICE_TYPES.has(ftype)) {
+        const seenCodes = new Set();
+        for (const ch of choices) {
+          if (seenCodes.has(ch.code)) {
+            warnings.push("Duplicate choice code '" + ch.code + "' in field '" + varName + "' (" + dispLabel + ").");
+          }
+          seenCodes.add(ch.code);
+        }
+      }
+      const [tags, noteFree] = parseActionTags(annotationRaw);
+      const mrRaw = xmlAttr(it, "MatrixRanking").trim();
+
+      const rec = {
+        variable_field_name: varName,
+        form_name: frm,
+        section_header: xmlAttr(it, "SectionHeader"),
+        field_type: ftype,
+        field_label: fieldLabel,
+        choices_calculations_or_slider_labels: choicesRaw,
+        field_note: xmlAttr(it, "FieldNote"),
+        text_validation_type_or_show_slider_number: vtype,
+        text_validation_min: vmin,
+        text_validation_max: vmax,
+        identifier: idFlag,
+        branching_logic: xmlAttr(it, "BranchingLogic"),
+        required_field: reqFlag,
+        custom_alignment: xmlAttr(it, "CustomAlignment"),
+        question_number: xmlAttr(it, "QuestionNumber"),
+        matrix_group_name: xmlAttr(it, "MatrixGroupName"),
+        matrix_ranking: boolFlag(mrRaw) ? "y" : mrRaw,
+        field_annotation: annotationRaw,
+        row_index: fields.length + 1,
+        form_index: formIdx,
+        choices,
+        action_tags: tags,
+        annotation_note: noteFree,
+      };
+      fields.push(rec);
+      fieldsByVar[varName] = rec;
+    }
+
+    for (const frm of formsDeclared) {
+      if (!formsSeen.has(frm)) {
+        formsSeen.add(frm);
+        forms.push(frm);
+      }
+    }
+
+    if (fields.length === 0) {
+      throw new Error("No valid field definitions found in XML '" + fname + "'.");
+    }
+
+    return {
+      schema_format: "redcap_odm_xml_v1",
+      label: dispLabel,
+      filename: fname,
+      detected_columns: CANONICAL_COLUMNS.slice(),
+      field_count: fields.length,
+      form_count: forms.length,
+      record_id_field: fields[0].variable_field_name,
+      forms,
+      fields,
+      warnings,
+      project_metadata: {
+        study_name: studyName,
+        is_longitudinal: isLongitudinal,
+        has_repeating: hasRepeating,
+        record_autonumbering: recordAutonumbering,
+        secondary_unique_field: secondaryUniqueField,
+        custom_record_label: customRecordLabel,
+        arms,
+        events,
+        event_form_mappings: eventFormMappings,
+        repeating_events: repeatingEvents,
+        repeating_instruments: repeatingInstruments,
+        missing_data_codes: parseChoices(missingDataCodesRaw),
+        surveys,
+      },
+    };
+  }
+
+  function parseDictionaryAnyText(rawText, label, filename) {
+    const clean = String(rawText || "").replace(/^\uFEFF/, "").trimStart();
+    if (clean.startsWith("<") || (filename && String(filename).toLowerCase().endsWith(".xml"))) {
+      return parseDictionaryXmlText(rawText, label, filename);
+    }
+    return parseDictionaryText(rawText, label, filename);
   }
 
   function matchProbableRenames(removedFields, addedFields) {
@@ -2445,6 +3029,229 @@
       cmpCodePoints(a.target_reference, b.target_reference)
     ));
     return broken;
+  }
+
+  function diffProjectMetadata(schemaA, schemaB) {
+    const pmA = schemaA.project_metadata;
+    const pmB = schemaB.project_metadata;
+    const counts = { events_added: 0, events_removed: 0, repeating_changes_count: 0 };
+    if (!pmA || !pmB) return [[], counts];
+
+    const pchanges = [];
+    function addPc(sev, ctype, scope, targetName, oldV, newV, impact, frmA, frmB) {
+      pchanges.push({
+        severity: sev,
+        change_type: ctype,
+        scope,
+        target_name: targetName,
+        form_a: frmA || "",
+        form_b: frmB || "",
+        old_value: oldV,
+        new_value: newV,
+        impact_summary: impact,
+      });
+    }
+
+    if (pmA.is_longitudinal !== pmB.is_longitudinal) {
+      addPc("critical", "project_longitudinal_changed", "project_setting", "is_longitudinal",
+        pmA.is_longitudinal ? "longitudinal" : "classic",
+        pmB.is_longitudinal ? "longitudinal" : "classic",
+        "Longitudinal vs. Classic project mode changed; alters event keys and export grain.");
+    }
+    if (pmA.secondary_unique_field !== pmB.secondary_unique_field) {
+      addPc("high", "project_setting_changed", "project_setting", "secondary_unique_field",
+        pmA.secondary_unique_field, pmB.secondary_unique_field,
+        "Secondary unique identifier field changed across databases.");
+    }
+    if (pmA.record_autonumbering !== pmB.record_autonumbering) {
+      addPc("low", "project_setting_changed", "project_setting", "record_autonumbering",
+        pmA.record_autonumbering ? "true" : "false",
+        pmB.record_autonumbering ? "true" : "false",
+        "Record auto-numbering setting changed.");
+    }
+    if (pmA.custom_record_label !== pmB.custom_record_label) {
+      addPc("low", "project_setting_changed", "project_setting", "custom_record_label",
+        pmA.custom_record_label, pmB.custom_record_label,
+        "Custom record label piping template changed.");
+    }
+
+    // Missing Data Codes
+    const mdcA = Object.create(null);
+    for (const c of pmA.missing_data_codes || []) mdcA[c.code] = c.label;
+    const mdcB = Object.create(null);
+    for (const c of pmB.missing_data_codes || []) mdcB[c.code] = c.label;
+    const otherMdcNorm = Object.create(null);
+    for (const [c, lbl] of Object.entries(mdcA)) otherMdcNorm[c] = normalizeHtmlWs(lbl).toLowerCase();
+
+    for (const [code, la] of Object.entries(mdcA)) {
+      if (!(code in mdcB)) {
+        addPc("critical", "missing_code_removed", "missing_data_codes", code, code + ", " + la, "",
+          "Missing data code '" + code + "' ('" + la + "') removed; historical exports carrying '" + code + "' may fail validation.");
+      } else if (la !== mdcB[code]) {
+        const lb = mdcB[code];
+        const lbNorm = normalizeHtmlWs(lb).toLowerCase();
+        let swapped = false;
+        for (const [oc, ol] of Object.entries(otherMdcNorm)) {
+          if (oc !== code && ol === lbNorm) { swapped = true; break; }
+        }
+        const sim = Math.max(tokenJaccard(la, lb), charBigramDice(la, lb));
+        if (swapped || sim < 0.45) {
+          addPc("critical", "missing_code_recoded", "missing_data_codes", code, code + ", " + la, code + ", " + lb,
+            "Missing data code '" + code + "' changed meaning ('" + la + "' -> '" + lb + "').");
+        } else {
+          addPc("medium", "missing_code_label_edited", "missing_data_codes", code, code + ", " + la, code + ", " + lb,
+            "Missing data code '" + code + "' label updated ('" + la + "' -> '" + lb + "').");
+        }
+      }
+    }
+    for (const [code, lb] of Object.entries(mdcB)) {
+      if (!(code in mdcA)) {
+        addPc("medium", "missing_code_added", "missing_data_codes", code, "", code + ", " + lb,
+          "Added missing data code '" + code + ", " + lb + "'.");
+      }
+    }
+
+    // Arms
+    const armsA = Object.create(null);
+    for (const a of pmA.arms || []) armsA[a.arm_num] = a.arm_name;
+    const armsB = Object.create(null);
+    for (const a of pmB.arms || []) armsB[a.arm_num] = a.arm_name;
+    for (const [anum, aname] of Object.entries(armsA)) {
+      if (!(anum in armsB)) addPc("critical", "arm_removed", "arm", "arm_" + anum, aname, "", "Study Arm " + anum + " ('" + aname + "') removed.");
+      else if (aname !== armsB[anum]) addPc("low", "arm_renamed", "arm", "arm_" + anum, aname, armsB[anum], "Arm " + anum + " renamed.");
+    }
+    for (const [anum, aname] of Object.entries(armsB)) {
+      if (!(anum in armsA)) addPc("medium", "arm_added", "arm", "arm_" + anum, "", aname, "Study Arm " + anum + " ('" + aname + "') added.");
+    }
+
+    // Events & Event-Form designations
+    const evA = Object.create(null);
+    for (const e of pmA.events || []) evA[e.unique_event_name] = e;
+    const evB = Object.create(null);
+    for (const e of pmB.events || []) evB[e.unique_event_name] = e;
+
+    for (const [uev, ea] of Object.entries(evA)) {
+      if (!(uev in evB)) {
+        counts.events_removed += 1;
+        addPc("critical", "event_removed", "event", uev, ea.event_name + " (Arm " + ea.arm_num + ")", "",
+          "Unique event '" + uev + "' exists in baseline but is absent in target.");
+      }
+    }
+    for (const [uev, eb] of Object.entries(evB)) {
+      if (!(uev in evA)) {
+        counts.events_added += 1;
+        addPc("medium", "event_added", "event", uev, "", eb.event_name + " (Arm " + eb.arm_num + ")",
+          "Added unique event '" + uev + "' in target database.");
+      } else {
+        const ea = evA[uev];
+        if (ea.arm_num !== eb.arm_num) {
+          addPc("critical", "event_arm_changed", "event", uev, "Arm " + ea.arm_num, "Arm " + eb.arm_num,
+            "Event '" + uev + "' moved from Arm " + ea.arm_num + " to Arm " + eb.arm_num + ".");
+        }
+        const metaA = ea.event_name + " [offset=" + ea.day_offset + ",-" + ea.offset_min + "/+" + ea.offset_max + "]";
+        const metaB = eb.event_name + " [offset=" + eb.day_offset + ",-" + eb.offset_min + "/+" + eb.offset_max + "]";
+        if (metaA !== metaB) {
+          addPc("low", "event_metadata_changed", "event", uev, metaA, metaB,
+            "Event '" + uev + "' name or scheduling offset changed.");
+        }
+        const faList = ea.forms || [];
+        const fbList = eb.forms || [];
+        const faSet = new Set(faList);
+        const fbSet = new Set(fbList);
+        for (const frm of faList) {
+          if (!fbSet.has(frm)) {
+            addPc("critical", "event_form_removed", "event_form_mapping", uev + " -> " + frm, frm, "",
+              "Form '" + frm + "' is no longer designated for event '" + uev + "'; existing event records for '" + frm + "' cannot import.", frm, "");
+          }
+        }
+        for (const frm of fbList) {
+          if (!faSet.has(frm)) {
+            addPc("medium", "event_form_added", "event_form_mapping", uev + " -> " + frm, "", frm,
+              "Form '" + frm + "' newly designated for event '" + uev + "'.", "", frm);
+          }
+        }
+      }
+    }
+
+    // Repeating Events
+    const repEvA = Object.create(null);
+    for (const r of pmA.repeating_events || []) repEvA[r.unique_event_name] = r.custom_label;
+    const repEvB = Object.create(null);
+    for (const r of pmB.repeating_events || []) repEvB[r.unique_event_name] = r.custom_label;
+    for (const [uev, clbl] of Object.entries(repEvA)) {
+      if (!(uev in repEvB)) {
+        counts.repeating_changes_count += 1;
+        addPc("critical", "repeating_config_removed", "repeating_event", uev, clbl || "enabled", "",
+          "Repeating event configuration removed from '" + uev + "'; multi-instance event rows will be rejected or collapsed.");
+      } else if (clbl !== repEvB[uev]) {
+        counts.repeating_changes_count += 1;
+        addPc("low", "repeating_label_changed", "repeating_event", uev, clbl, repEvB[uev],
+          "Repeating event custom label changed on '" + uev + "'.");
+      }
+    }
+    for (const [uev, clbl] of Object.entries(repEvB)) {
+      if (!(uev in repEvA)) {
+        counts.repeating_changes_count += 1;
+        addPc("high", "repeating_config_added", "repeating_event", uev, "", clbl || "enabled",
+          "Event '" + uev + "' configured as repeating in target database.");
+      }
+    }
+
+    // Repeating Instruments
+    const repInA = Object.create(null);
+    for (const r of pmA.repeating_instruments || []) {
+      repInA[r.unique_event_name + "\0" + r.form_name] = r;
+    }
+    const repInB = Object.create(null);
+    for (const r of pmB.repeating_instruments || []) {
+      repInB[r.unique_event_name + "\0" + r.form_name] = r;
+    }
+    for (const [k, ra] of Object.entries(repInA)) {
+      const tname = ra.unique_event_name ? (ra.unique_event_name + " / " + ra.form_name) : ra.form_name;
+      if (!(k in repInB)) {
+        counts.repeating_changes_count += 1;
+        addPc("critical", "repeating_config_removed", "repeating_instrument", tname, ra.custom_label || "enabled", "",
+          "Repeating instrument designation removed from '" + tname + "'; multi-instance rows cannot be stored cleanly.", ra.form_name, "");
+      } else if (ra.custom_label !== repInB[k].custom_label) {
+        counts.repeating_changes_count += 1;
+        addPc("low", "repeating_label_changed", "repeating_instrument", tname, ra.custom_label, repInB[k].custom_label,
+          "Repeating instrument custom label changed for '" + tname + "'.", ra.form_name, ra.form_name);
+      }
+    }
+    for (const [k, rb] of Object.entries(repInB)) {
+      if (!(k in repInA)) {
+        counts.repeating_changes_count += 1;
+        const tname = rb.unique_event_name ? (rb.unique_event_name + " / " + rb.form_name) : rb.form_name;
+        addPc("high", "repeating_config_added", "repeating_instrument", tname, "", rb.custom_label || "enabled",
+          "Instrument '" + tname + "' enabled as repeating in target database.", "", rb.form_name);
+      }
+    }
+
+    // Surveys
+    const survA = pmA.surveys || Object.create(null);
+    const survB = pmB.surveys || Object.create(null);
+    const allSurvForms = Array.from(new Set(Object.keys(survA).concat(Object.keys(survB)))).sort(cmpCodePoints);
+    for (const frm of allSurvForms) {
+      const sa = survA[frm] || null;
+      const sb = survB[frm] || null;
+      const enA = Boolean(sa && sa.survey_enabled);
+      const enB = Boolean(sb && sb.survey_enabled);
+      if (enA !== enB) {
+        addPc("high", "survey_status_changed", "survey", frm, enA ? "enabled" : "disabled", enB ? "enabled" : "disabled",
+          "Survey status on form '" + frm + "' " + (enB ? "enabled" : "disabled") + ".", sa ? frm : "", sb ? frm : "");
+      } else if (enA && enB && (sa.title || "") !== (sb.title || "")) {
+        addPc("low", "survey_setting_changed", "survey", frm, sa.title || "", sb.title || "",
+          "Survey title updated on form '" + frm + "'.", frm, frm);
+      }
+    }
+
+    pchanges.sort((a, b) => (
+      (SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]) ||
+      cmpCodePoints(a.scope, b.scope) ||
+      cmpCodePoints(a.target_name, b.target_name) ||
+      cmpCodePoints(a.change_type, b.change_type)
+    ));
+    return [pchanges, counts];
   }
 
   function diffDictionaries(schemaA, schemaB, opts) {
@@ -2794,6 +3601,22 @@
         "", br.target_reference, br.reason, br.missing_choice_code, br.target_variable);
     }
 
+    // 7. Project-Level Metadata Diff (when both sides are ODM XML)
+    const [projectChanges, projCounts] = diffProjectMetadata(schemaA, schemaB);
+    for (const pc of projectChanges) {
+      addChange(
+        pc.severity,
+        pc.change_type,
+        pc.target_name,
+        pc.form_a,
+        pc.form_b,
+        "project:" + pc.scope,
+        pc.old_value,
+        pc.new_value,
+        pc.impact_summary
+      );
+    }
+
     changes.sort((a, b) => (
       (SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]) ||
       cmpCodePoints(a.form_b || a.form_a, b.form_b || b.form_a) ||
@@ -2846,6 +3669,10 @@
     const sevCounts = { critical: 0, high: 0, medium: 0, low: 0 };
     for (const c of changes) sevCounts[c.severity] += 1;
 
+    const hasPmA = Boolean(schemaA.project_metadata);
+    const hasPmB = Boolean(schemaB.project_metadata);
+    const comparisonMode = (hasPmA && hasPmB) ? "xml_vs_xml" : (hasPmA !== hasPmB ? "csv_vs_xml" : "csv_vs_csv");
+
     const summary = {
       critical: sevCounts.critical,
       high: sevCounts.high,
@@ -2861,6 +3688,10 @@
       forms_modified: formsModifiedCount,
       probable_rename_count: probableRenames.length,
       broken_reference_count: brokenRefs.length,
+      project_changes_count: projectChanges.length,
+      events_added: projCounts.events_added,
+      events_removed: projCounts.events_removed,
+      repeating_changes_count: projCounts.repeating_changes_count,
     };
 
     const combinedWarnings = []
@@ -2874,17 +3705,21 @@
         field_count_a: schemaA.field_count,
         form_count_a: schemaA.form_count,
         record_id_a: recA,
+        schema_format_a: schemaA.schema_format,
         label_b: schemaB.label,
         filename_b: schemaB.filename,
         field_count_b: schemaB.field_count,
         form_count_b: schemaB.form_count,
         record_id_b: recB,
+        schema_format_b: schemaB.schema_format,
+        comparison_mode: comparisonMode,
         ignore_whitespace_html: ignoreWsHtml,
         ignore_same_form_reorder: ignoreReorder,
         schema_format: schemaB.schema_format,
       },
       summary,
       form_summary: formSummary,
+      project_changes: projectChanges,
       probable_renames: probableRenames,
       broken_references: brokenRefs,
       changes,
@@ -2910,10 +3745,35 @@
     const summary = diffResult.summary;
     const renames = diffResult.probable_renames || [];
     const broken = diffResult.broken_references || [];
+    const pchanges = diffResult.project_changes || [];
     const forms = diffResult.form_summary || [];
     const changes = diffResult.changes || [];
     const warnings = diffResult.warnings || [];
     const ts = generatedAt || new Date().toISOString().slice(0, 16).replace("T", " ");
+
+    const pchangeRows = pchanges.map((pc) =>
+      "<tr><td><span class='badge sev-" + escHtml(pc.severity) + "'>" + escHtml(pc.severity.toUpperCase()) + "</span></td>" +
+      "<td class='mono'>" + escHtml(pc.scope) + "</td>" +
+      "<td class='mono'>" + escHtml(pc.change_type) + "</td>" +
+      "<td class='mono'>" + escHtml(pc.target_name) + "</td>" +
+      "<td class='val-cell'>" + escHtml(pc.old_value) + "</td>" +
+      "<td class='val-cell'>" + escHtml(pc.new_value) + "</td>" +
+      "<td>" + escHtml(pc.impact_summary) + "</td></tr>"
+    ).join("");
+    const projectSec = pchanges.length
+      ? "<section class='card'><h2>Project-Level Metadata &amp; Topology Changes (" + pchanges.length + ")</h2><table><thead><tr><th>Severity</th><th>Scope</th><th>Change Type</th><th>Target</th><th>Baseline (A)</th><th>Target (B)</th><th>Impact Summary</th></tr></thead><tbody>" + pchangeRows + "</tbody></table></section>"
+      : "";
+
+    const cmpMode = meta.comparison_mode || "csv_vs_csv";
+    let scopeCls = "note";
+    let scopeHtml = "<strong>Cross-Database Scope Notice:</strong> A standard 18-column REDCap Data Dictionary CSV compares fields, forms, choices, validations, branching logic, calculations, PHI flags, matrices, and action tags. Project-level longitudinal <em>Arms &amp; Events</em>, <em>Instrument-Event Designations</em>, <em>Repeating Instrument Settings</em>, and <em>Missing Data Codes</em> require comparing REDCap Metadata-Only XML files.";
+    if (cmpMode === "xml_vs_xml") {
+      scopeCls = "note note-ok";
+      scopeHtml = "<strong>Full CDISC ODM XML Project Audit:</strong> Compares all field definitions plus project-level <em>Arms &amp; Events</em>, <em>Event-Form Designations</em>, <em>Repeating Instruments &amp; Events</em>, <em>Surveys</em>, and <em>Missing Data Codes</em>.";
+    } else if (cmpMode === "csv_vs_xml") {
+      scopeCls = "note note-info";
+      scopeHtml = "<strong>Cross-Format Audit (CSV vs. ODM XML):</strong> All fields, forms, validations, choices, and logic are compared cleanly (synthetic <code>&lt;form&gt;_complete</code> XML status items excluded). Only one file carried XML project topology, so Events, Repeating Instruments, and Missing Data Codes could not be paired.";
+    }
 
     const renRows = renames.map((r) =>
       "<tr><td class='mono'>" + escHtml(r.old_variable) + "</td>" +
@@ -2982,7 +3842,7 @@
       "*{box-sizing:border-box;}body{margin:0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;background:var(--bg);color:var(--text);font-size:13.5px;line-height:1.45;}",
       ".wrap{max-width:1280px;margin:0 auto;padding:20px;}.card{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:16px 18px;margin-bottom:16px;}",
       "h1{margin:0 0 4px;font-size:20px;}h2{margin:0 0 10px;font-size:15.5px;}.meta{color:var(--muted);font-size:12.5px;}",
-      ".note{background:#fffbeb;border:1px solid #fde68a;color:#92400e;padding:10px 12px;border-radius:8px;font-size:12.5px;margin-top:10px;}",
+      ".note{background:#fffbeb;border:1px solid #fde68a;color:#92400e;padding:10px 12px;border-radius:8px;font-size:12.5px;margin-top:10px;}.note-ok{background:#ecfdf5;border-color:#99f6e4;color:#115e59;}.note-info{background:#eff6ff;border-color:#bfdbfe;color:#1e3a8a;}",
       ".warn-box{background:#fef2f2;border-color:#fecaca;color:#991b1b;}.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin:12px 0 4px;}",
       ".kpi{border:1px solid var(--border);border-radius:8px;padding:10px 12px;background:#fff;}.kpi-lbl{font-size:11px;text-transform:uppercase;color:var(--muted);font-weight:700;}.kpi-val{font-size:22px;font-weight:700;margin-top:2px;}",
       ".badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;text-transform:uppercase;}",
@@ -3000,7 +3860,7 @@
       "<strong>Target (B):</strong> " + escHtml(meta.label_b) + " (" + escHtml(meta.filename_b) + ", " + meta.field_count_b + " fields, " + meta.form_count_b + " forms, ID: <span class='mono'>" + escHtml(meta.record_id_b) + "</span>)<br>",
       "<strong>Generated:</strong> " + escHtml(ts) + " (100% offline local audit)</div></div>",
       "<button class='btn no-print' type='button' onclick='window.print()'>Print / Save PDF</button></div>",
-      "<div class='note'><strong>Cross-Database Scope Notice:</strong> A standard 18-column REDCap Data Dictionary CSV compares fields, forms, choices, validations, branching logic, calculations, PHI flags, matrices, and action tags. Project-level longitudinal <em>Arms &amp; Events</em>, <em>Instrument-Event Designations</em>, <em>Repeating Instrument Settings</em>, and <em>Missing Data Codes</em> live outside the CSV (in REDCap Project Setup / CDISC ODM Metadata XML).</div>",
+      "<div class='" + scopeCls + "'>" + scopeHtml + "</div>",
       "<div class='kpis'>",
       "<div class='kpi'><div class='kpi-lbl'>Critical</div><div class='kpi-val' style='color:#b91c1c;'>" + summary.critical + "</div></div>",
       "<div class='kpi'><div class='kpi-lbl'>High</div><div class='kpi-val' style='color:#c2410c;'>" + summary.high + "</div></div>",
@@ -3009,8 +3869,9 @@
       "<div class='kpi'><div class='kpi-lbl'>Fields + / - / ~</div><div class='kpi-val'>+" + summary.fields_added + " / -" + summary.fields_removed + " / ~" + summary.fields_modified + "</div></div>",
       "<div class='kpi'><div class='kpi-lbl'>Probable Renames</div><div class='kpi-val'>" + summary.probable_rename_count + "</div></div>",
       "<div class='kpi'><div class='kpi-lbl'>Broken Refs</div><div class='kpi-val'>" + summary.broken_reference_count + "</div></div>",
+      "<div class='kpi'><div class='kpi-lbl'>Project Changes</div><div class='kpi-val'>" + (summary.project_changes_count || 0) + "</div></div>",
       "</div></section>",
-      warnSec, renamesSec, brokenSec,
+      warnSec, projectSec, renamesSec, brokenSec,
       "<section class='card'><h2>Form Summary (" + forms.length + ")</h2><table><thead><tr><th>Form Name</th><th>Status</th><th>Fields (A &rarr; B)</th><th>+ / - / ~</th><th>Critical</th><th>High</th></tr></thead><tbody>" + formRows + "</tbody></table></section>",
       "<section class='card'><h2>Field-by-Field Changes (" + summary.total_changes + ")</h2>",
       "<div class='toolbar no-print'><button class='pill active' data-filter='all' type='button'>All (" + summary.total_changes + ")</button>",
@@ -3030,6 +3891,8 @@
 
   root.RedcapDictDiff = {
     parseDictionaryText,
+    parseDictionaryXmlText,
+    parseDictionaryAnyText,
     diffDictionaries,
     renderDiffCsv,
     renderDiffHtml,
@@ -3883,9 +4746,10 @@ window.__REDCAP_SERVER__ = null;
         diffState[side] = { fileKey: data.file_key, inputPath: null, filename: data.filename, schema: null };
         el("dict-meta-" + side).textContent = data.filename + " (" + data.field_count + " fields, " + data.form_count + " forms)";
       } else {
-        const schema = window.RedcapDictDiff.parseDictionaryText(text, labelInput.value.trim() || file.name, file.name);
+        const schema = window.RedcapDictDiff.parseDictionaryAnyText(text, labelInput.value.trim() || file.name, file.name);
         diffState[side] = { fileKey: null, inputPath: null, filename: file.name, schema };
-        el("dict-meta-" + side).textContent = file.name + " (" + schema.field_count + " fields, " + schema.form_count + " forms)";
+        const extraEv = schema.project_metadata ? (", " + schema.project_metadata.events.length + " events, XML") : "";
+        el("dict-meta-" + side).textContent = file.name + " (" + schema.field_count + " fields, " + schema.form_count + " forms" + extraEv + ")";
       }
       updateDictReadyState();
       showStatus("Loaded Dictionary " + side.toUpperCase() + ": " + file.name, "ok");
@@ -3937,6 +4801,38 @@ window.__REDCAP_SERVER__ = null;
     el("diff-kpi-low").textContent = String(s.low);
     el("diff-kpi-renames").textContent = String(s.probable_rename_count);
     el("diff-kpi-broken").textContent = String(s.broken_reference_count);
+    el("diff-kpi-project").textContent = String(s.project_changes_count || 0);
+
+    const noticeBanner = el("diff-scope-notice");
+    const noticeText = el("diff-scope-notice-text");
+    const cmpMode = (res.meta && res.meta.comparison_mode) || "csv_vs_csv";
+    if (cmpMode === "xml_vs_xml") {
+      noticeBanner.className = "banner banner-ok";
+      noticeText.innerHTML = "<strong>Full CDISC ODM XML Project Audit:</strong> Comparing fields, choices, validations, logic, AND longitudinal <em>Arms &amp; Events</em>, <em>Event-Form Designations</em>, <em>Repeating Instruments &amp; Events</em>, <em>Surveys</em>, and <em>Missing Data Codes</em>.";
+    } else if (cmpMode === "csv_vs_xml") {
+      noticeBanner.className = "banner banner-info";
+      noticeText.innerHTML = "<strong>Cross-Format Audit (CSV vs. ODM XML):</strong> Comparing all shared fields cleanly (synthetic <code>&lt;form&gt;_complete</code> XML items skipped). Only one side provided XML project topology.";
+    } else {
+      noticeBanner.className = "banner banner-warn";
+      noticeText.innerHTML = "<strong>Cross-Database Scope Notice:</strong> 18-column REDCap Data Dictionary CSVs compare fields, forms, choice codes, validations, branching logic, calculations, PHI flags, matrices, and action tags. Longitudinal <em>Arms &amp; Events</em>, <em>Repeating Instruments</em>, and <em>Missing Data Codes</em> require REDCap Metadata XML.";
+    }
+
+    const projBox = el("diff-project-box");
+    const projBody = el("diff-project-tbody");
+    if (res.project_changes && res.project_changes.length > 0) {
+      projBody.innerHTML = res.project_changes.map((pc) =>
+        '<tr><td><span class="sev-badge sev-' + escapeHtml(pc.severity) + '">' + escapeHtml(pc.severity) + "</span></td>" +
+        '<td class="mono">' + escapeHtml(pc.scope) + "</td>" +
+        '<td class="mono">' + escapeHtml(pc.change_type) + "</td>" +
+        '<td class="mono">' + escapeHtml(pc.target_name) + "</td>" +
+        '<td class="diff-val">' + escapeHtml(pc.old_value) + "</td>" +
+        '<td class="diff-val">' + escapeHtml(pc.new_value) + "</td>" +
+        "<td>" + escapeHtml(pc.impact_summary) + "</td></tr>"
+      ).join("");
+      projBox.classList.remove("hidden");
+    } else {
+      projBox.classList.add("hidden");
+    }
 
     const warnBox = el("diff-warnings-box");
     if (res.warnings && res.warnings.length > 0) {
@@ -4167,6 +5063,87 @@ window.__REDCAP_SERVER__ = null;
     el("dict-label-b").value = "Hospital B (API Export)";
     await loadDictFile("a", new File([sampleA], "hospital_a_dict.csv", { type: "text/csv" }));
     await loadDictFile("b", new File([sampleB], "hospital_b_dict.csv", { type: "text/csv" }));
+    await runDictDiff();
+  });
+
+  el("btn-load-sample-xmls").addEventListener("click", async () => {
+    const xmlA = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<ODM xmlns="urn:cdisc:odm:v1.3" xmlns:redcap="urn:redcap:odm:metadata" ODMVersion="1.3.1" FileType="Snapshot">',
+      '  <Study OID="Study.A">',
+      '    <GlobalVariables>',
+      '      <StudyName>Registry Site A</StudyName>',
+      '      <redcap:IsLongitudinal>1</redcap:IsLongitudinal>',
+      '      <redcap:HasRepeatingInstrumentsOrEvents>1</redcap:HasRepeatingInstrumentsOrEvents>',
+      '      <redcap:RecordAutonumberingEnabled>1</redcap:RecordAutonumberingEnabled>',
+      '      <redcap:MissingDataCodes>UNK, Unknown | NA, Not Applicable</redcap:MissingDataCodes>',
+      '      <redcap:RepeatingInstrumentsAndEvents>',
+      '        <redcap:RepeatingEvent redcap:UniqueEventName="followup_arm_1" redcap:CustomLabel="[visit_dt]"/>',
+      '        <redcap:RepeatingInstruments>',
+      '          <redcap:RepeatingInstrument redcap:UniqueEventName="baseline_arm_1" redcap:RepeatInstrument="medications" redcap:CustomLabel="[med_name]"/>',
+      '        </redcap:RepeatingInstruments>',
+      '      </redcap:RepeatingInstrumentsAndEvents>',
+      '      <redcap:SurveysGroup><redcap:Surveys form_name="demographics" title="Baseline Intake" survey_enabled="1"/></redcap:SurveysGroup>',
+      '    </GlobalVariables>',
+      '    <MetaDataVersion OID="Metadata.A" Name="Site A">',
+      '      <StudyEventDef OID="Event.baseline_arm_1" Name="Baseline" redcap:EventName="Baseline" redcap:UniqueEventName="baseline_arm_1" redcap:ArmNum="1" redcap:ArmName="Arm 1">',
+      '        <FormRef FormOID="Form.demographics"/><FormRef FormOID="Form.medications"/>',
+      '      </StudyEventDef>',
+      '      <StudyEventDef OID="Event.followup_arm_1" Name="Followup" redcap:EventName="Follow-up" redcap:UniqueEventName="followup_arm_1" redcap:ArmNum="1" redcap:ArmName="Arm 1">',
+      '        <FormRef FormOID="Form.medications"/>',
+      '      </StudyEventDef>',
+      '      <FormDef OID="Form.demographics" Name="Demographics" redcap:FormName="demographics"/>',
+      '      <FormDef OID="Form.medications" Name="Medications" redcap:FormName="medications"/>',
+      '      <CodeList OID="CL.sex"><CodeListItem CodedValue="1"><Decode><TranslatedText>Female</TranslatedText></Decode></CodeListItem><CodeListItem CodedValue="2"><Decode><TranslatedText>Male</TranslatedText></Decode></CodeListItem></CodeList>',
+      '      <ItemDef OID="study_id" Name="study_id" redcap:Variable="study_id" redcap:FormName="demographics" redcap:FieldType="text" redcap:Identifier="y" redcap:RequiredField="y"><Question><TranslatedText>Study ID</TranslatedText></Question></ItemDef>',
+      '      <ItemDef OID="sex" Name="sex" redcap:Variable="sex" redcap:FormName="demographics" redcap:FieldType="radio"><Question><TranslatedText>Biological Sex</TranslatedText></Question><CodeListRef CodeListOID="CL.sex"/></ItemDef>',
+      '      <ItemDef OID="med_name" Name="med_name" redcap:Variable="med_name" redcap:FormName="medications" redcap:FieldType="text"><Question><TranslatedText>Medication Name</TranslatedText></Question></ItemDef>',
+      '      <ItemDef OID="demographics_complete" Name="demographics_complete" redcap:Variable="demographics_complete" redcap:FormName="demographics" redcap:FieldType="radio"><Question><TranslatedText>Complete?</TranslatedText></Question></ItemDef>',
+      '    </MetaDataVersion>',
+      '  </Study>',
+      '</ODM>',
+    ].join("\n");
+
+    const xmlB = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<ODM xmlns="urn:cdisc:odm:v1.3" xmlns:redcap="urn:redcap:odm:metadata" ODMVersion="1.3.1" FileType="Snapshot">',
+      '  <Study OID="Study.B">',
+      '    <GlobalVariables>',
+      '      <StudyName>Registry Site B</StudyName>',
+      '      <redcap:IsLongitudinal>1</redcap:IsLongitudinal>',
+      '      <redcap:HasRepeatingInstrumentsOrEvents>1</redcap:HasRepeatingInstrumentsOrEvents>',
+      '      <redcap:RecordAutonumberingEnabled>1</redcap:RecordAutonumberingEnabled>',
+      '      <redcap:MissingDataCodes>UNK, Refused | 99, Missing</redcap:MissingDataCodes>',
+      '      <redcap:RepeatingInstrumentsAndEvents>',
+      '        <redcap:RepeatingInstruments>',
+      '          <redcap:RepeatingInstrument redcap:UniqueEventName="followup_arm_1" redcap:RepeatInstrument="medications" redcap:CustomLabel="[med_name]"/>',
+      '        </redcap:RepeatingInstruments>',
+      '      </redcap:RepeatingInstrumentsAndEvents>',
+      '      <redcap:SurveysGroup><redcap:Surveys form_name="demographics" title="Baseline Intake" survey_enabled="0"/></redcap:SurveysGroup>',
+      '    </GlobalVariables>',
+      '    <MetaDataVersion OID="Metadata.B" Name="Site B">',
+      '      <StudyEventDef OID="Event.baseline_arm_1" Name="Baseline" redcap:EventName="Baseline" redcap:UniqueEventName="baseline_arm_1" redcap:ArmNum="1" redcap:ArmName="Arm 1">',
+      '        <FormRef FormOID="Form.demographics"/>',
+      '      </StudyEventDef>',
+      '      <StudyEventDef OID="Event.followup_arm_1" Name="Followup" redcap:EventName="Follow-up Visit" redcap:UniqueEventName="followup_arm_1" redcap:ArmNum="1" redcap:ArmName="Arm 1">',
+      '        <FormRef FormOID="Form.medications"/>',
+      '      </StudyEventDef>',
+      '      <FormDef OID="Form.demographics" Name="Demographics" redcap:FormName="demographics"/>',
+      '      <FormDef OID="Form.medications" Name="Medications" redcap:FormName="medications"/>',
+      '      <CodeList OID="CL.sex"><CodeListItem CodedValue="1"><Decode><TranslatedText>Male</TranslatedText></Decode></CodeListItem><CodeListItem CodedValue="2"><Decode><TranslatedText>Female</TranslatedText></Decode></CodeListItem></CodeList>',
+      '      <ItemDef OID="study_id" Name="study_id" redcap:Variable="study_id" redcap:FormName="demographics" redcap:FieldType="text" redcap:Identifier="y" redcap:RequiredField="y"><Question><TranslatedText>Study ID</TranslatedText></Question></ItemDef>',
+      '      <ItemDef OID="sex" Name="sex" redcap:Variable="sex" redcap:FormName="demographics" redcap:FieldType="dropdown"><Question><TranslatedText>Biological Sex</TranslatedText></Question><CodeListRef CodeListOID="CL.sex"/></ItemDef>',
+      '      <ItemDef OID="med_name" Name="med_name" redcap:Variable="med_name" redcap:FormName="medications" redcap:FieldType="text" redcap:BranchingLogic="[deleted_med_flag] = \'1\'"><Question><TranslatedText>Medication Name</TranslatedText></Question></ItemDef>',
+      '      <ItemDef OID="demographics_complete" Name="demographics_complete" redcap:Variable="demographics_complete" redcap:FormName="demographics" redcap:FieldType="radio"><Question><TranslatedText>Complete?</TranslatedText></Question></ItemDef>',
+      '    </MetaDataVersion>',
+      '  </Study>',
+      '</ODM>',
+    ].join("\n");
+
+    el("dict-label-a").value = "Site A (Project XML)";
+    el("dict-label-b").value = "Site B (Project XML)";
+    await loadDictFile("a", new File([xmlA], "site_a_metadata.xml", { type: "application/xml" }));
+    await loadDictFile("b", new File([xmlB], "site_b_metadata.xml", { type: "application/xml" }));
     await runDictDiff();
   });
 

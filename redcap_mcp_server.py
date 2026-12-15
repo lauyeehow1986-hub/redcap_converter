@@ -143,15 +143,17 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "diff_redcap_dictionaries",
         "description": (
-            "Compare two REDCap Data Dictionaries (CSV/TSV, UI 18-col or API snake_case, across different "
-            "REDCap databases) and classify breaking changes, choice recoding, probable renamed variables, "
+            "Compare two REDCap Data Dictionaries (CSV/TSV, UI 18-col or API snake_case) OR REDCap "
+            "Metadata-Only XML (CDISC ODM 1.3.1, supporting xml_vs_xml, csv_vs_xml, and csv_vs_csv). "
+            "Classifies breaking field/project changes (arms, events, event-form mappings, repeating "
+            "instruments/events, missing data codes, surveys), choice recoding, probable renamed variables, "
             "and broken cross-references, optionally writing standalone HTML and CSV audit reports."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "dict_a_path": {"type": "string", "description": "Path to Baseline / Database A Data Dictionary CSV/TSV"},
-                "dict_b_path": {"type": "string", "description": "Path to Target / Database B Data Dictionary CSV/TSV"},
+                "dict_a_path": {"type": "string", "description": "Path to Baseline / Database A CSV/TSV or ODM XML"},
+                "dict_b_path": {"type": "string", "description": "Path to Target / Database B CSV/TSV or ODM XML"},
                 "label_a": {"type": "string", "description": "Optional display label for Database A"},
                 "label_b": {"type": "string", "description": "Optional display label for Database B"},
                 "ignore_whitespace_html": {

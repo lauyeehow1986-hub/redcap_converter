@@ -18,7 +18,7 @@ Flatten any multi-line REDCap export (classic or longitudinal, raw or labeled he
 ## Bundled Assets
 
 - `scripts/redcap_flatten.py`: Zero-dependency Python 3 stdlib converter with interactive CMD field picker, CLI flags, wildcard checkbox selection (`var___*`), and JSON profile support.
-- `scripts/redcap_dict_diff.py`: Zero-dependency cross-database REDCap Data Dictionary diff engine, probable-rename matcher, broken-reference auditor, and offline HTML/CSV report generator.
+- `scripts/redcap_dict_diff.py`: Zero-dependency cross-database REDCap Data Dictionary CSV/TSV and CDISC ODM 1.3.1 Metadata XML diff engine, probable-rename matcher, broken-reference auditor, and offline HTML/CSV report generator.
 - `scripts/redcap_gui_server.py`: Zero-dependency loopback (`127.0.0.1`) HTTP server backing both Single-Line Conversion and Data Dictionary Diff in the Hybrid GUI.
 - `scripts/redcap_mcp_server.py`: Zero-dependency JSON-RPC 2.0 stdio MCP server exposing `inspect_redcap_csv`, `preview_singleline`, `convert_redcap_to_singleline`, `manage_conversion_profile`, and `diff_redcap_dictionaries`.
 - `scripts/test_redcap_flatten.py`, `scripts/test_gui_and_parity.py`, & `scripts/test_dict_diff_and_parity.py`: End-to-end converter, dictionary diff, MCP, offline-safety, Python-vs-JS parity, and live HTTP GUI server tests.
@@ -58,9 +58,9 @@ Flatten any multi-line REDCap export (classic or longitudinal, raw or labeled he
    - Call `manage_conversion_profile(action="save", ...)`, click **Save Profile (.json)** in the Hybrid GUI, or answer `y` at the end of interactive CMD mode so future exports run cleanly across GUI, CLI (`--profile study.profile.json`), and MCP.
 
 6. Compare REDCap Data Dictionaries across databases when needed.
-   - Via Hybrid GUI: switch to the **Data Dictionary Diff** tab to compare UI 18-column or API snake_case dictionaries, review critical/high/medium/low changes, inspect probable renames and broken references, and download offline HTML or CSV audit reports.
+   - Via Hybrid GUI: switch to the **Data Dictionary Diff** tab to compare UI 18-column CSV, API snake_case CSV, or REDCap Metadata-Only XML (`xml_vs_xml`, `csv_vs_xml`, `csv_vs_csv`), review field and project-level changes (arms, events, event-form designations, repeating instruments/events, surveys, missing data codes), inspect probable renames and broken references, and download offline HTML or CSV audit reports.
    - Via MCP: call `diff_redcap_dictionaries(dict_a_path="...", dict_b_path="...", html_output_path="...", csv_output_path="...")`.
-   - Via CLI: run `python scripts/redcap_dict_diff.py dict_a.csv dict_b.csv --html-out report.html --csv-out diff.csv`.
+   - Via CLI: run `python scripts/redcap_dict_diff.py dict_a.csv dict_b.csv --html-out report.html --csv-out diff.csv` (or pass `.xml` files directly).
 
 ## Gotchas
 

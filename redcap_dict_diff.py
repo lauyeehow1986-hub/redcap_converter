@@ -22,6 +22,7 @@ import json
 import math
 import re
 import sys
+import xml.etree.ElementTree as ET
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -515,7 +516,475 @@ def parse_dictionary_csv(
         "forms": forms,
         "fields": fields,
         "warnings": warnings,
+        "project_metadata": None,
     }
+
+
+def _xml_local(tag: str) -> str:
+    if "}" in tag:
+        return tag.split("}", 1)[1]
+    if ":" in tag:
+        return tag.split(":", 1)[1]
+    return tag
+
+
+def _xml_attr(elem: Any, name: str) -> str:
+    if elem is None:
+        return ""
+    attrib = elem.attrib
+    if name in attrib:
+        return _norm_nl(str(attrib[name]))
+    for k, v in attrib.items():
+        if _xml_local(k) == name:
+            return _norm_nl(str(v))
+    return ""
+
+
+def _xml_text(elem: Any) -> str:
+    if elem is None:
+        return ""
+    return _norm_nl("".join(elem.itertext())).strip()
+
+
+def _bool_flag(raw: str) -> bool:
+    return raw.strip().lower() in ("1", "true", "yes", "y")
+
+
+def parse_dictionary_xml(
+    source: str | Path,
+    label: str | None = None,
+    is_text: bool = False,
+) -> dict[str, Any]:
+    """Parse a REDCap Metadata-Only CDISC ODM 1.3.1 XML file or string into normalized DictionarySchema v2."""
+    if is_text:
+        raw_text = str(source)
+        filename = label or "project_metadata.xml"
+    else:
+        p = Path(source)
+        if not p.is_file():
+            raise FileNotFoundError(f"Dictionary XML file not found: {p}")
+        with _open_text(p) as fh:
+            raw_text = fh.read()
+        filename = p.name
+
+    if raw_text.startswith("\ufeff"):
+        raw_text = raw_text[1:]
+
+    if re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", raw_text, flags=re.IGNORECASE):
+        raise ValueError("XML DOCTYPE/ENTITY declarations are rejected for security.")
+
+    try:
+        root = ET.fromstring(raw_text)
+    except ET.ParseError as exc:
+        raise ValueError(f"Invalid XML in '{filename}': {exc}") from exc
+
+    study_el = None
+    for ch in root:
+        if _xml_local(ch.tag) == "Study":
+            study_el = ch
+            break
+    if study_el is None:
+        raise ValueError(f"'{filename}' does not appear to be a CDISC ODM XML file (missing <Study>).")
+
+    gv_el = None
+    mdv_el = None
+    for ch in study_el:
+        loc = _xml_local(ch.tag)
+        if loc == "GlobalVariables" and gv_el is None:
+            gv_el = ch
+        elif loc == "MetaDataVersion":
+            mdv_el = ch
+
+    if mdv_el is None:
+        raise ValueError(f"'{filename}' is missing <MetaDataVersion> inside <Study>.")
+
+    warnings: list[str] = []
+    study_name = ""
+    is_longitudinal = False
+    has_repeating = False
+    record_autonumbering = False
+    secondary_unique_field = ""
+    custom_record_label = ""
+    missing_data_codes_raw = ""
+    repeating_events: list[dict[str, str]] = []
+    repeating_instruments: list[dict[str, str]] = []
+    surveys: dict[str, dict[str, Any]] = {}
+
+    if gv_el is not None:
+        for child in gv_el:
+            loc = _xml_local(child.tag)
+            txt = _xml_text(child)
+            if loc == "StudyName":
+                study_name = txt
+            elif loc == "IsLongitudinal":
+                is_longitudinal = _bool_flag(txt)
+            elif loc == "HasRepeatingInstrumentsOrEvents":
+                has_repeating = _bool_flag(txt)
+            elif loc == "RecordAutonumberingEnabled":
+                record_autonumbering = _bool_flag(txt)
+            elif loc == "SecondaryUniqueField":
+                secondary_unique_field = txt
+            elif loc == "CustomRecordLabel":
+                custom_record_label = txt
+            elif loc == "MissingDataCodes":
+                missing_data_codes_raw = txt
+            elif loc == "RepeatingInstrumentsAndEvents":
+                for sub in child.iter():
+                    sloc = _xml_local(sub.tag)
+                    if sloc == "RepeatingEvent":
+                        uev = (_xml_attr(sub, "UniqueEventName") or _xml_attr(sub, "unique_event_name")).strip()
+                        clbl = (_xml_attr(sub, "CustomLabel") or _xml_attr(sub, "custom_label")).strip()
+                        if uev:
+                            repeating_events.append({"unique_event_name": uev, "custom_label": clbl})
+                    elif sloc == "RepeatingInstrument":
+                        uev = (_xml_attr(sub, "UniqueEventName") or _xml_attr(sub, "unique_event_name")).strip()
+                        rinst = (
+                            _xml_attr(sub, "RepeatInstrument")
+                            or _xml_attr(sub, "FormName")
+                            or _xml_attr(sub, "form_name")
+                        ).strip()
+                        clbl = (_xml_attr(sub, "CustomLabel") or _xml_attr(sub, "custom_label")).strip()
+                        if rinst:
+                            repeating_instruments.append(
+                                {"unique_event_name": uev, "form_name": rinst, "custom_label": clbl}
+                            )
+            elif loc == "SurveysGroup":
+                for sub in child.iter():
+                    if _xml_local(sub.tag) == "Surveys":
+                        sform = (_xml_attr(sub, "form_name") or _xml_attr(sub, "FormName")).strip()
+                        if sform:
+                            stitle = (_xml_attr(sub, "title") or _xml_attr(sub, "Title")).strip()
+                            sen = _xml_attr(sub, "survey_enabled")
+                            surveys[sform] = {
+                                "form_name": sform,
+                                "title": stitle,
+                                "survey_enabled": True if sen == "" else _bool_flag(sen),
+                            }
+
+    # MetaDataVersion sub-elements
+    form_defs: list[Any] = []
+    study_event_defs: list[Any] = []
+    item_group_defs: dict[str, Any] = {}
+    item_defs: list[Any] = []
+    codelists: dict[str, list[tuple[str, str]]] = {}
+
+    for child in mdv_el:
+        loc = _xml_local(child.tag)
+        if loc == "StudyEventDef":
+            study_event_defs.append(child)
+        elif loc == "FormDef":
+            form_defs.append(child)
+        elif loc == "ItemGroupDef":
+            ig_oid = _xml_attr(child, "OID").strip()
+            if ig_oid:
+                item_group_defs[ig_oid] = child
+        elif loc == "ItemDef":
+            item_defs.append(child)
+        elif loc == "CodeList":
+            cl_oid = _xml_attr(child, "OID").strip()
+            if cl_oid:
+                cl_items: list[tuple[str, str]] = []
+                for cli in child:
+                    if _xml_local(cli.tag) == "CodeListItem":
+                        cval = _xml_attr(cli, "CodedValue").strip()
+                        clabel = ""
+                        for sub in cli:
+                            if _xml_local(sub.tag) == "Decode":
+                                for tt in sub:
+                                    if _xml_local(tt.tag) == "TranslatedText":
+                                        clabel = _xml_text(tt)
+                                        break
+                                break
+                        cl_items.append((cval, clabel))
+                codelists[cl_oid] = cl_items
+
+    form_oid_to_name: dict[str, str] = {}
+    forms_declared: list[str] = []
+    forms_declared_seen: set[str] = set()
+    ig_oid_to_form: dict[str, str] = {}
+    ordered_item_oids: list[str] = []
+    item_oid_to_form: dict[str, str] = {}
+
+    for fd in form_defs:
+        f_oid = _xml_attr(fd, "OID").strip()
+        f_name = (_xml_attr(fd, "FormName") or _xml_attr(fd, "Name") or f_oid).strip()
+        if f_oid:
+            form_oid_to_name[f_oid] = f_name
+        if f_name and f_name not in forms_declared_seen:
+            forms_declared_seen.add(f_name)
+            forms_declared.append(f_name)
+        for sub in fd:
+            if _xml_local(sub.tag) == "ItemGroupRef":
+                ig_oid = _xml_attr(sub, "ItemGroupOID").strip()
+                if ig_oid:
+                    if ig_oid not in ig_oid_to_form:
+                        ig_oid_to_form[ig_oid] = f_name
+                    ig_el = item_group_defs.get(ig_oid)
+                    if ig_el is not None:
+                        for iref in ig_el:
+                            if _xml_local(iref.tag) == "ItemRef":
+                                i_oid = _xml_attr(iref, "ItemOID").strip()
+                                if i_oid:
+                                    if i_oid not in item_oid_to_form:
+                                        item_oid_to_form[i_oid] = f_name
+                                    ordered_item_oids.append(i_oid)
+
+    # Also capture ItemGroupDefs not linked from a FormDef
+    for ig_oid, ig_el in item_group_defs.items():
+        f_name = (_xml_attr(ig_el, "FormName") or ig_oid_to_form.get(ig_oid, "")).strip()
+        for iref in ig_el:
+            if _xml_local(iref.tag) == "ItemRef":
+                i_oid = _xml_attr(iref, "ItemOID").strip()
+                if i_oid:
+                    if f_name and i_oid not in item_oid_to_form:
+                        item_oid_to_form[i_oid] = f_name
+                    if i_oid not in ordered_item_oids:
+                        ordered_item_oids.append(i_oid)
+
+    events: list[dict[str, Any]] = []
+    arms_map: dict[str, str] = {}
+    arms: list[dict[str, str]] = []
+    event_form_mappings: dict[str, list[str]] = {}
+    for sed in study_event_defs:
+        e_oid = _xml_attr(sed, "OID").strip()
+        uev = (_xml_attr(sed, "UniqueEventName") or _xml_attr(sed, "Name") or e_oid).strip()
+        ename = (_xml_attr(sed, "EventName") or _xml_attr(sed, "Name") or uev).strip()
+        arm_num = (_xml_attr(sed, "ArmNum") or "1").strip()
+        arm_name = (_xml_attr(sed, "ArmName") or f"Arm {arm_num}").strip()
+        if arm_num not in arms_map:
+            arms_map[arm_num] = arm_name
+            arms.append({"arm_num": arm_num, "arm_name": arm_name})
+        mapped_forms: list[str] = []
+        mapped_seen: set[str] = set()
+        for sub in sed:
+            if _xml_local(sub.tag) == "FormRef":
+                f_oid = _xml_attr(sub, "FormOID").strip()
+                fname = form_oid_to_name.get(f_oid, f_oid)
+                if fname and fname not in mapped_seen:
+                    mapped_seen.add(fname)
+                    mapped_forms.append(fname)
+        events.append(
+            {
+                "unique_event_name": uev,
+                "event_name": ename,
+                "arm_num": arm_num,
+                "arm_name": arm_name,
+                "day_offset": _xml_attr(sed, "DayOffset").strip(),
+                "offset_min": _xml_attr(sed, "OffsetMin").strip(),
+                "offset_max": _xml_attr(sed, "OffsetMax").strip(),
+                "forms": mapped_forms,
+            }
+        )
+        event_form_mappings[uev] = mapped_forms
+
+    if len(events) > 1 or len(arms) > 1:
+        is_longitudinal = True
+    if repeating_events or repeating_instruments:
+        has_repeating = True
+
+    order_rank = {oid: idx for idx, oid in enumerate(ordered_item_oids)}
+    if order_rank:
+        indexed_items = list(enumerate(item_defs))
+        indexed_items.sort(key=lambda pair: (order_rank.get(_xml_attr(pair[1], "OID").strip(), 99999999), pair[0]))
+        item_defs_sorted = [pair[1] for pair in indexed_items]
+    else:
+        item_defs_sorted = item_defs
+
+    fields: list[dict[str, Any]] = []
+    fields_by_var: dict[str, dict[str, Any]] = {}
+    forms: list[str] = []
+    forms_seen: set[str] = set()
+    form_counters: dict[str, int] = {}
+
+    for it in item_defs_sorted:
+        oid = _xml_attr(it, "OID").strip()
+        var_name = (_xml_attr(it, "Variable") or _xml_attr(it, "Name") or oid).strip()
+        if not var_name:
+            continue
+        frm = (_xml_attr(it, "FormName") or item_oid_to_form.get(oid, "")).strip()
+        ftype = _xml_attr(it, "FieldType").strip().lower()
+        if not ftype:
+            ftype = "text"
+
+        # Skip synthetic REDCap <form>_complete status fields
+        if frm and var_name == f"{frm}_complete" and (oid == f"{frm}_complete" or ftype in ("", "radio", "dropdown")):
+            continue
+
+        # Question / Field Label
+        field_label = ""
+        cl_oid = ""
+        vmin = ""
+        vmax = ""
+        for sub in it:
+            sloc = _xml_local(sub.tag)
+            if sloc == "Question":
+                for tt in sub:
+                    if _xml_local(tt.tag) == "TranslatedText":
+                        field_label = _xml_text(tt)
+                        break
+            elif sloc == "CodeListRef" and not cl_oid:
+                cl_oid = _xml_attr(sub, "CodeListOID").strip()
+            elif sloc == "RangeCheck":
+                comp = _xml_attr(sub, "Comparator").strip().upper()
+                cval = ""
+                for cv in sub:
+                    if _xml_local(cv.tag) == "CheckValue":
+                        cval = _xml_text(cv)
+                        break
+                if comp in ("GE", "GT") and cval and not vmin:
+                    vmin = cval
+                elif comp in ("LE", "LT") and cval and not vmax:
+                    vmax = cval
+
+        # Checkbox multi-ItemDef deduplication
+        if var_name in fields_by_var:
+            existing = fields_by_var[var_name]
+            if existing["field_type"] == "checkbox" and ftype == "checkbox":
+                if not existing["choices"] and "___" in oid:
+                    cb_code = oid.split("___", 1)[1].strip()
+                    existing["choices"].append({"code": cb_code, "label": field_label, "index": len(existing["choices"])})
+                    existing["choices_calculations_or_slider_labels"] = " | ".join(
+                        f"{c['code']}, {c['label']}" if c["label"] else c["code"] for c in existing["choices"]
+                    )
+                continue
+            warnings.append(f"Duplicate variable '{var_name}' in XML '{filename}' (kept first).")
+            continue
+
+        # Choices / Calc / Slider
+        choices_raw = ""
+        if ftype in ("calc", "sql"):
+            choices_raw = _xml_attr(it, "Calculation").strip()
+        elif ftype == "slider":
+            choices_raw = _xml_attr(it, "SliderLabels").strip()
+        elif ftype == "checkbox":
+            choices_raw = _xml_attr(it, "CheckboxChoices").strip()
+            if not choices_raw and "___" in oid:
+                cb_code = oid.split("___", 1)[1].strip()
+                choices_raw = f"{cb_code}, {field_label}" if field_label else cb_code
+        elif ftype in ("radio", "dropdown"):
+            if cl_oid and cl_oid in codelists:
+                choices_raw = " | ".join(f"{c}, {lbl}" if lbl else c for c, lbl in codelists[cl_oid])
+            else:
+                choices_raw = (_xml_attr(it, "SelectChoices") or _xml_attr(it, "CheckboxChoices")).strip()
+
+        vtype = _xml_attr(it, "TextValidationType").strip()
+        if vtype.lower() == "int":
+            vtype = "integer"
+        if ftype == "slider" and not vtype:
+            if _bool_flag(_xml_attr(it, "ShowSliderNumber")):
+                vtype = "y"
+        elif ftype == "dropdown" and not vtype:
+            if _bool_flag(_xml_attr(it, "Autocomplete")):
+                vtype = "autocomplete"
+
+        id_flag = "y" if _bool_flag(_xml_attr(it, "Identifier")) else ""
+        req_flag = "y" if _bool_flag(_xml_attr(it, "RequiredField")) else ""
+        annotation_raw = _xml_attr(it, "FieldAnnotation").strip()
+
+        if frm and frm not in forms_seen:
+            forms_seen.add(frm)
+            forms.append(frm)
+        form_idx = form_counters.get(frm, 0) + 1
+        form_counters[frm] = form_idx
+
+        choices = parse_choices(choices_raw) if ftype in CHOICE_TYPES else []
+        if ftype in CHOICE_TYPES:
+            seen_codes: set[str] = set()
+            for ch in choices:
+                if ch["code"] in seen_codes:
+                    warnings.append(f"Duplicate choice code '{ch['code']}' in field '{var_name}' ({label or filename}).")
+                seen_codes.add(ch["code"])
+
+        tags, note_free = parse_action_tags(annotation_raw)
+
+        rec: dict[str, Any] = {
+            "variable_field_name": var_name,
+            "form_name": frm,
+            "section_header": _xml_attr(it, "SectionHeader"),
+            "field_type": ftype,
+            "field_label": field_label,
+            "choices_calculations_or_slider_labels": choices_raw,
+            "field_note": _xml_attr(it, "FieldNote"),
+            "text_validation_type_or_show_slider_number": vtype,
+            "text_validation_min": vmin,
+            "text_validation_max": vmax,
+            "identifier": id_flag,
+            "branching_logic": _xml_attr(it, "BranchingLogic"),
+            "required_field": req_flag,
+            "custom_alignment": _xml_attr(it, "CustomAlignment"),
+            "question_number": _xml_attr(it, "QuestionNumber"),
+            "matrix_group_name": _xml_attr(it, "MatrixGroupName"),
+            "matrix_ranking": "y" if _bool_flag(_xml_attr(it, "MatrixRanking")) else _xml_attr(it, "MatrixRanking").strip(),
+            "field_annotation": annotation_raw,
+            "row_index": len(fields) + 1,
+            "form_index": form_idx,
+            "choices": choices,
+            "action_tags": tags,
+            "annotation_note": note_free,
+        }
+        fields.append(rec)
+        fields_by_var[var_name] = rec
+
+    for frm in forms_declared:
+        if frm not in forms_seen:
+            forms_seen.add(frm)
+            forms.append(frm)
+
+    if not fields:
+        raise ValueError(f"No valid field definitions found in XML '{filename}'.")
+
+    display_label = (label or "").strip() or filename
+    return {
+        "schema_format": "redcap_odm_xml_v1",
+        "label": display_label,
+        "filename": filename,
+        "detected_columns": list(CANONICAL_COLUMNS),
+        "field_count": len(fields),
+        "form_count": len(forms),
+        "record_id_field": fields[0]["variable_field_name"],
+        "forms": forms,
+        "fields": fields,
+        "warnings": warnings,
+        "project_metadata": {
+            "study_name": study_name,
+            "is_longitudinal": is_longitudinal,
+            "has_repeating": has_repeating,
+            "record_autonumbering": record_autonumbering,
+            "secondary_unique_field": secondary_unique_field,
+            "custom_record_label": custom_record_label,
+            "arms": arms,
+            "events": events,
+            "event_form_mappings": event_form_mappings,
+            "repeating_events": repeating_events,
+            "repeating_instruments": repeating_instruments,
+            "missing_data_codes": parse_choices(missing_data_codes_raw),
+            "surveys": surveys,
+        },
+    }
+
+
+def parse_dictionary_any(
+    source: str | Path,
+    label: str | None = None,
+    is_text: bool = False,
+) -> dict[str, Any]:
+    """Auto-detect CSV/TSV Data Dictionary vs CDISC ODM XML Metadata file/text and parse."""
+    if is_text:
+        txt = str(source).lstrip("\ufeff").lstrip()
+        if txt.startswith("<") or (label and str(label).lower().endswith(".xml")):
+            return parse_dictionary_xml(source, label=label, is_text=True)
+        return parse_dictionary_csv(source, label=label, is_text=True)
+
+    p = Path(source)
+    if p.suffix.lower() == ".xml":
+        return parse_dictionary_xml(p, label=label, is_text=False)
+    if not p.is_file():
+        raise FileNotFoundError(f"Dictionary file not found: {p}")
+    with _open_text(p) as fh:
+        head = fh.read(512).lstrip("\ufeff").lstrip()
+    if head.startswith("<"):
+        return parse_dictionary_xml(p, label=label, is_text=False)
+    return parse_dictionary_csv(p, label=label, is_text=False)
 
 
 def _match_probable_renames(
@@ -818,6 +1287,335 @@ def _scan_broken_references(
 
     broken.sort(key=lambda b: (b["source_form"], b["source_variable"], b["source_attribute"], b["target_reference"]))
     return broken
+
+
+def _diff_project_metadata(
+    schema_a: dict[str, Any],
+    schema_b: dict[str, Any],
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    pm_a = schema_a.get("project_metadata")
+    pm_b = schema_b.get("project_metadata")
+    counts = {"events_added": 0, "events_removed": 0, "repeating_changes_count": 0}
+    if not pm_a or not pm_b:
+        return [], counts
+
+    pchanges: list[dict[str, Any]] = []
+
+    def add_pc(
+        severity: str,
+        change_type: str,
+        scope: str,
+        target_name: str,
+        old_val: str,
+        new_val: str,
+        impact: str,
+        form_a: str = "",
+        form_b: str = "",
+    ) -> None:
+        pchanges.append(
+            {
+                "severity": severity,
+                "change_type": change_type,
+                "scope": scope,
+                "target_name": target_name,
+                "form_a": form_a,
+                "form_b": form_b,
+                "old_value": old_val,
+                "new_value": new_val,
+                "impact_summary": impact,
+            }
+        )
+
+    # Project settings
+    if pm_a["is_longitudinal"] != pm_b["is_longitudinal"]:
+        add_pc(
+            "critical",
+            "project_longitudinal_changed",
+            "project_setting",
+            "is_longitudinal",
+            "longitudinal" if pm_a["is_longitudinal"] else "classic",
+            "longitudinal" if pm_b["is_longitudinal"] else "classic",
+            "Longitudinal vs. Classic project mode changed; alters event keys and export grain.",
+        )
+    if pm_a["secondary_unique_field"] != pm_b["secondary_unique_field"]:
+        add_pc(
+            "high",
+            "project_setting_changed",
+            "project_setting",
+            "secondary_unique_field",
+            pm_a["secondary_unique_field"],
+            pm_b["secondary_unique_field"],
+            "Secondary unique identifier field changed across databases.",
+        )
+    if pm_a["record_autonumbering"] != pm_b["record_autonumbering"]:
+        add_pc(
+            "low",
+            "project_setting_changed",
+            "project_setting",
+            "record_autonumbering",
+            str(pm_a["record_autonumbering"]).lower(),
+            str(pm_b["record_autonumbering"]).lower(),
+            "Record auto-numbering setting changed.",
+        )
+    if pm_a["custom_record_label"] != pm_b["custom_record_label"]:
+        add_pc(
+            "low",
+            "project_setting_changed",
+            "project_setting",
+            "custom_record_label",
+            pm_a["custom_record_label"],
+            pm_b["custom_record_label"],
+            "Custom record label piping template changed.",
+        )
+
+    # Missing Data Codes
+    mdc_a = {c["code"]: c["label"] for c in pm_a.get("missing_data_codes", [])}
+    mdc_b = {c["code"]: c["label"] for c in pm_b.get("missing_data_codes", [])}
+    other_mdc_norm = {c: normalize_html_ws(lbl).lower() for c, lbl in mdc_a.items()}
+    for code, la in mdc_a.items():
+        if code not in mdc_b:
+            add_pc(
+                "critical",
+                "missing_code_removed",
+                "missing_data_codes",
+                code,
+                f"{code}, {la}",
+                "",
+                f"Missing data code '{code}' ('{la}') removed; historical exports carrying '{code}' may fail validation.",
+            )
+        elif la != mdc_b[code]:
+            lb = mdc_b[code]
+            lb_norm = normalize_html_ws(lb).lower()
+            swapped = any(oc != code and ol == lb_norm for oc, ol in other_mdc_norm.items())
+            sim = max(token_jaccard(la, lb), char_bigram_dice(la, lb))
+            if swapped or sim < 0.45:
+                add_pc(
+                    "critical",
+                    "missing_code_recoded",
+                    "missing_data_codes",
+                    code,
+                    f"{code}, {la}",
+                    f"{code}, {lb}",
+                    f"Missing data code '{code}' changed meaning ('{la}' -> '{lb}').",
+                )
+            else:
+                add_pc(
+                    "medium",
+                    "missing_code_label_edited",
+                    "missing_data_codes",
+                    code,
+                    f"{code}, {la}",
+                    f"{code}, {lb}",
+                    f"Missing data code '{code}' label updated ('{la}' -> '{lb}').",
+                )
+    for code, lb in mdc_b.items():
+        if code not in mdc_a:
+            add_pc(
+                "medium",
+                "missing_code_added",
+                "missing_data_codes",
+                code,
+                "",
+                f"{code}, {lb}",
+                f"Added missing data code '{code}, {lb}'.",
+            )
+
+    # Arms
+    arms_a = {a["arm_num"]: a["arm_name"] for a in pm_a.get("arms", [])}
+    arms_b = {a["arm_num"]: a["arm_name"] for a in pm_b.get("arms", [])}
+    for anum, aname in arms_a.items():
+        if anum not in arms_b:
+            add_pc("critical", "arm_removed", "arm", f"arm_{anum}", aname, "", f"Study Arm {anum} ('{aname}') removed.")
+        elif aname != arms_b[anum]:
+            add_pc("low", "arm_renamed", "arm", f"arm_{anum}", aname, arms_b[anum], f"Arm {anum} renamed.")
+    for anum, aname in arms_b.items():
+        if anum not in arms_a:
+            add_pc("medium", "arm_added", "arm", f"arm_{anum}", "", aname, f"Study Arm {anum} ('{aname}') added.")
+
+    # Events & Event-Form designations
+    ev_a = {e["unique_event_name"]: e for e in pm_a.get("events", [])}
+    ev_b = {e["unique_event_name"]: e for e in pm_b.get("events", [])}
+    for uev, ea in ev_a.items():
+        if uev not in ev_b:
+            counts["events_removed"] += 1
+            add_pc(
+                "critical",
+                "event_removed",
+                "event",
+                uev,
+                f"{ea['event_name']} (Arm {ea['arm_num']})",
+                "",
+                f"Unique event '{uev}' exists in baseline but is absent in target.",
+            )
+    for uev, eb in ev_b.items():
+        if uev not in ev_a:
+            counts["events_added"] += 1
+            add_pc(
+                "medium",
+                "event_added",
+                "event",
+                uev,
+                "",
+                f"{eb['event_name']} (Arm {eb['arm_num']})",
+                f"Added unique event '{uev}' in target database.",
+            )
+        else:
+            ea = ev_a[uev]
+            if ea["arm_num"] != eb["arm_num"]:
+                add_pc(
+                    "critical",
+                    "event_arm_changed",
+                    "event",
+                    uev,
+                    f"Arm {ea['arm_num']}",
+                    f"Arm {eb['arm_num']}",
+                    f"Event '{uev}' moved from Arm {ea['arm_num']} to Arm {eb['arm_num']}.",
+                )
+            meta_a = f"{ea['event_name']} [offset={ea['day_offset']},-{ea['offset_min']}/+{ea['offset_max']}]"
+            meta_b = f"{eb['event_name']} [offset={eb['day_offset']},-{eb['offset_min']}/+{eb['offset_max']}]"
+            if meta_a != meta_b:
+                add_pc("low", "event_metadata_changed", "event", uev, meta_a, meta_b, f"Event '{uev}' name or scheduling offset changed.")
+
+            fa_list = ea.get("forms", [])
+            fb_list = eb.get("forms", [])
+            fa_set = set(fa_list)
+            fb_set = set(fb_list)
+            for frm in fa_list:
+                if frm not in fb_set:
+                    add_pc(
+                        "critical",
+                        "event_form_removed",
+                        "event_form_mapping",
+                        f"{uev} -> {frm}",
+                        frm,
+                        "",
+                        f"Form '{frm}' is no longer designated for event '{uev}'; existing event records for '{frm}' cannot import.",
+                        form_a=frm,
+                    )
+            for frm in fb_list:
+                if frm not in fa_set:
+                    add_pc(
+                        "medium",
+                        "event_form_added",
+                        "event_form_mapping",
+                        f"{uev} -> {frm}",
+                        "",
+                        frm,
+                        f"Form '{frm}' newly designated for event '{uev}'.",
+                        form_b=frm,
+                    )
+
+    # Repeating Events
+    rep_ev_a = {r["unique_event_name"]: r["custom_label"] for r in pm_a.get("repeating_events", [])}
+    rep_ev_b = {r["unique_event_name"]: r["custom_label"] for r in pm_b.get("repeating_events", [])}
+    for uev, clbl in rep_ev_a.items():
+        if uev not in rep_ev_b:
+            counts["repeating_changes_count"] += 1
+            add_pc(
+                "critical",
+                "repeating_config_removed",
+                "repeating_event",
+                uev,
+                clbl or "enabled",
+                "",
+                f"Repeating event configuration removed from '{uev}'; multi-instance event rows will be rejected or collapsed.",
+            )
+        elif clbl != rep_ev_b[uev]:
+            counts["repeating_changes_count"] += 1
+            add_pc("low", "repeating_label_changed", "repeating_event", uev, clbl, rep_ev_b[uev], f"Repeating event custom label changed on '{uev}'.")
+    for uev, clbl in rep_ev_b.items():
+        if uev not in rep_ev_a:
+            counts["repeating_changes_count"] += 1
+            add_pc(
+                "high",
+                "repeating_config_added",
+                "repeating_event",
+                uev,
+                "",
+                clbl or "enabled",
+                f"Event '{uev}' configured as repeating in target database.",
+            )
+
+    # Repeating Instruments
+    rep_in_a = {(r["unique_event_name"], r["form_name"]): r["custom_label"] for r in pm_a.get("repeating_instruments", [])}
+    rep_in_b = {(r["unique_event_name"], r["form_name"]): r["custom_label"] for r in pm_b.get("repeating_instruments", [])}
+    for (uev, frm), clbl in rep_in_a.items():
+        tname = f"{uev} / {frm}" if uev else frm
+        if (uev, frm) not in rep_in_b:
+            counts["repeating_changes_count"] += 1
+            add_pc(
+                "critical",
+                "repeating_config_removed",
+                "repeating_instrument",
+                tname,
+                clbl or "enabled",
+                "",
+                f"Repeating instrument designation removed from '{tname}'; multi-instance rows cannot be stored cleanly.",
+                form_a=frm,
+            )
+        elif clbl != rep_in_b[(uev, frm)]:
+            counts["repeating_changes_count"] += 1
+            add_pc(
+                "low",
+                "repeating_label_changed",
+                "repeating_instrument",
+                tname,
+                clbl,
+                rep_in_b[(uev, frm)],
+                f"Repeating instrument custom label changed for '{tname}'.",
+                form_a=frm,
+                form_b=frm,
+            )
+    for (uev, frm), clbl in rep_in_b.items():
+        if (uev, frm) not in rep_in_a:
+            tname = f"{uev} / {frm}" if uev else frm
+            counts["repeating_changes_count"] += 1
+            add_pc(
+                "high",
+                "repeating_config_added",
+                "repeating_instrument",
+                tname,
+                "",
+                clbl or "enabled",
+                f"Instrument '{tname}' enabled as repeating in target database.",
+                form_b=frm,
+            )
+
+    # Surveys
+    surv_a = pm_a.get("surveys", {})
+    surv_b = pm_b.get("surveys", {})
+    for frm in sorted(set(surv_a) | set(surv_b)):
+        sa = surv_a.get(frm)
+        sb = surv_b.get(frm)
+        en_a = bool(sa and sa.get("survey_enabled"))
+        en_b = bool(sb and sb.get("survey_enabled"))
+        if en_a != en_b:
+            add_pc(
+                "high",
+                "survey_status_changed",
+                "survey",
+                frm,
+                "enabled" if en_a else "disabled",
+                "enabled" if en_b else "disabled",
+                f"Survey status on form '{frm}' {'enabled' if en_b else 'disabled'}.",
+                form_a=frm if sa else "",
+                form_b=frm if sb else "",
+            )
+        elif en_a and en_b and sa.get("title", "") != sb.get("title", ""):
+            add_pc(
+                "low",
+                "survey_setting_changed",
+                "survey",
+                frm,
+                sa.get("title", ""),
+                sb.get("title", ""),
+                f"Survey title updated on form '{frm}'.",
+                form_a=frm,
+                form_b=frm,
+            )
+
+    pchanges.sort(key=lambda p: (SEVERITY_RANK[p["severity"]], p["scope"], p["target_name"], p["change_type"]))
+    return pchanges, counts
 
 
 def diff_dictionaries(
@@ -1447,6 +2245,21 @@ def diff_dictionaries(
             related_variable=br["target_variable"],
         )
 
+    # 7. Project-Level Metadata Diff (when both sides are ODM XML)
+    project_changes, proj_counts = _diff_project_metadata(schema_a, schema_b)
+    for pc in project_changes:
+        add_change(
+            pc["severity"],
+            pc["change_type"],
+            pc["target_name"],
+            pc["form_a"],
+            pc["form_b"],
+            f"project:{pc['scope']}",
+            pc["old_value"],
+            pc["new_value"],
+            pc["impact_summary"],
+        )
+
     # Deterministic final sort
     changes.sort(
         key=lambda c: (
@@ -1515,6 +2328,15 @@ def diff_dictionaries(
     sev_counts = Counter(c["severity"] for c in changes)
     unchanged_count = len(common_vars) - len(modified_vars)
 
+    has_pm_a = bool(schema_a.get("project_metadata"))
+    has_pm_b = bool(schema_b.get("project_metadata"))
+    if has_pm_a and has_pm_b:
+        comparison_mode = "xml_vs_xml"
+    elif has_pm_a != has_pm_b:
+        comparison_mode = "csv_vs_xml"
+    else:
+        comparison_mode = "csv_vs_csv"
+
     summary = {
         "critical": sev_counts.get("critical", 0),
         "high": sev_counts.get("high", 0),
@@ -1530,6 +2352,10 @@ def diff_dictionaries(
         "forms_modified": forms_modified_count,
         "probable_rename_count": len(probable_renames),
         "broken_reference_count": len(broken_references),
+        "project_changes_count": len(project_changes),
+        "events_added": proj_counts["events_added"],
+        "events_removed": proj_counts["events_removed"],
+        "repeating_changes_count": proj_counts["repeating_changes_count"],
     }
 
     combined_warnings = [
@@ -1545,17 +2371,21 @@ def diff_dictionaries(
             "field_count_a": schema_a["field_count"],
             "form_count_a": schema_a["form_count"],
             "record_id_a": rec_a,
+            "schema_format_a": schema_a["schema_format"],
             "label_b": schema_b["label"],
             "filename_b": schema_b["filename"],
             "field_count_b": schema_b["field_count"],
             "form_count_b": schema_b["form_count"],
             "record_id_b": rec_b,
+            "schema_format_b": schema_b["schema_format"],
+            "comparison_mode": comparison_mode,
             "ignore_whitespace_html": ignore_whitespace_html,
             "ignore_same_form_reorder": ignore_same_form_reorder,
             "schema_format": schema_b["schema_format"],
         },
         "summary": summary,
         "form_summary": form_summary,
+        "project_changes": project_changes,
         "probable_renames": probable_renames,
         "broken_references": broken_references,
         "changes": changes,
@@ -1588,10 +2418,52 @@ def render_diff_html(diff_result: dict[str, Any], generated_at: str | None = Non
     summary = diff_result["summary"]
     renames = diff_result.get("probable_renames", [])
     broken = diff_result.get("broken_references", [])
+    pchanges = diff_result.get("project_changes", [])
     forms = diff_result.get("form_summary", [])
     changes = diff_result.get("changes", [])
     warnings = diff_result.get("warnings", [])
     ts = generated_at or _dt.datetime.now().strftime("%Y-%m-%d %H:%M")
+
+    pchange_rows = []
+    for pc in pchanges:
+        pchange_rows.append(
+            f"<tr><td><span class='badge sev-{_esc(pc['severity'])}'>{_esc(pc['severity'].upper())}</span></td>"
+            f"<td class='mono'>{_esc(pc['scope'])}</td>"
+            f"<td class='mono'>{_esc(pc['change_type'])}</td>"
+            f"<td class='mono'>{_esc(pc['target_name'])}</td>"
+            f"<td class='val-cell'>{_esc(pc['old_value'])}</td>"
+            f"<td class='val-cell'>{_esc(pc['new_value'])}</td>"
+            f"<td>{_esc(pc['impact_summary'])}</td></tr>"
+        )
+
+    project_section = (
+        f"<section class='card'><h2>Project-Level Metadata &amp; Topology Changes ({len(pchanges)})</h2>"
+        f"<table><thead><tr><th>Severity</th><th>Scope</th><th>Change Type</th><th>Target</th><th>Baseline (A)</th><th>Target (B)</th><th>Impact Summary</th></tr></thead>"
+        f"<tbody>{''.join(pchange_rows)}</tbody></table></section>"
+        if pchanges
+        else ""
+    )
+
+    cmp_mode = meta.get("comparison_mode", "csv_vs_csv")
+    if cmp_mode == "xml_vs_xml":
+        scope_cls = "note note-ok"
+        scope_html = (
+            "<strong>Full CDISC ODM XML Project Audit:</strong> Compares all field definitions plus project-level "
+            "<em>Arms &amp; Events</em>, <em>Event-Form Designations</em>, <em>Repeating Instruments &amp; Events</em>, "
+            "<em>Surveys</em>, and <em>Missing Data Codes</em>."
+        )
+    elif cmp_mode == "csv_vs_xml":
+        scope_cls = "note note-info"
+        scope_html = (
+            "<strong>Cross-Format Audit (CSV vs. ODM XML):</strong> All fields, forms, validations, choices, and logic are compared cleanly "
+            "(synthetic <code>&lt;form&gt;_complete</code> XML status items excluded). Only one file carried XML project topology, so Events, Repeating Instruments, and Missing Data Codes could not be paired."
+        )
+    else:
+        scope_cls = "note"
+        scope_html = (
+            "<strong>Cross-Database Scope Notice:</strong> A standard 18-column REDCap Data Dictionary CSV compares fields, forms, choices, validations, branching logic, calculations, PHI flags, matrices, and action tags. "
+            "Project-level longitudinal <em>Arms &amp; Events</em>, <em>Instrument-Event Designations</em>, <em>Repeating Instrument Settings</em>, and <em>Missing Data Codes</em> require comparing REDCap Metadata-Only XML files."
+        )
 
     ren_rows = []
     for r in renames:
@@ -1695,6 +2567,8 @@ def render_diff_html(diff_result: dict[str, Any], generated_at: str | None = Non
   h2 {{ margin:0 0 10px; font-size:15.5px; }}
   .meta {{ color:var(--muted); font-size:12.5px; }}
   .note {{ background:#fffbeb; border:1px solid #fde68a; color:#92400e; padding:10px 12px; border-radius:8px; font-size:12.5px; margin-top:10px; }}
+  .note-ok {{ background:#ecfdf5; border-color:#99f6e4; color:#115e59; }}
+  .note-info {{ background:#eff6ff; border-color:#bfdbfe; color:#1e3a8a; }}
   .warn-box {{ background:#fef2f2; border-color:#fecaca; color:#991b1b; }}
   .kpis {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:10px; margin:12px 0 4px; }}
   .kpi {{ border:1px solid var(--border); border-radius:8px; padding:10px 12px; background:#fff; }}
@@ -1743,8 +2617,8 @@ def render_diff_html(diff_result: dict[str, Any], generated_at: str | None = Non
       </div>
       <button class="btn no-print" type="button" onclick="window.print()">Print / Save PDF</button>
     </div>
-    <div class="note">
-      <strong>Cross-Database Scope Notice:</strong> A standard 18-column REDCap Data Dictionary CSV compares fields, forms, choices, validations, branching logic, calculations, PHI flags, matrices, and action tags. Project-level longitudinal <em>Arms &amp; Events</em>, <em>Instrument-Event Designations</em>, <em>Repeating Instrument Settings</em>, and <em>Missing Data Codes</em> live outside the CSV (in REDCap Project Setup / CDISC ODM Metadata XML).
+    <div class="{scope_cls}">
+      {scope_html}
     </div>
     <div class="kpis">
       <div class="kpi"><div class="kpi-lbl">Critical</div><div class="kpi-val" style="color:#b91c1c;">{summary['critical']}</div></div>
@@ -1754,9 +2628,11 @@ def render_diff_html(diff_result: dict[str, Any], generated_at: str | None = Non
       <div class="kpi"><div class="kpi-lbl">Fields + / - / ~</div><div class="kpi-val">+{summary['fields_added']} / -{summary['fields_removed']} / ~{summary['fields_modified']}</div></div>
       <div class="kpi"><div class="kpi-lbl">Probable Renames</div><div class="kpi-val">{summary['probable_rename_count']}</div></div>
       <div class="kpi"><div class="kpi-lbl">Broken Refs</div><div class="kpi-val">{summary['broken_reference_count']}</div></div>
+      <div class="kpi"><div class="kpi-lbl">Project Changes</div><div class="kpi-val">{summary.get('project_changes_count', 0)}</div></div>
     </div>
   </section>
   {warn_section}
+  {project_section}
   {renames_section}
   {broken_section}
   <section class="card">
@@ -1823,9 +2699,9 @@ def diff_dictionary_files(
     html_out: str | Path | None = None,
     csv_out: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Load two REDCap data dictionary files, diff them, and optionally write HTML & CSV reports."""
-    schema_a = parse_dictionary_csv(path_a, label=label_a)
-    schema_b = parse_dictionary_csv(path_b, label=label_b)
+    """Load two REDCap data dictionary files (CSV/TSV or CDISC ODM XML), diff them, and optionally write HTML & CSV reports."""
+    schema_a = parse_dictionary_any(path_a, label=label_a)
+    schema_b = parse_dictionary_any(path_b, label=label_b)
     result = diff_dictionaries(
         schema_a,
         schema_b,

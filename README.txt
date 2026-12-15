@@ -12,8 +12,10 @@ Quick Start (Visual GUI - No CLI Needed):
     Grouping (by field or all fields on Event 1 first then Event 2), preview 5-20 rows,
     and save/load .profile.json files compatible with the CLI and MCP server.
   - Switch to the "Data Dictionary Diff" tab to compare any two REDCap Data Dictionary
-    CSVs across separate databases (UI 18-col or API snake_case), detect choice recoding,
-    probable renames, and broken references, and download offline HTML/CSV audit reports.
+    CSVs or Metadata-Only XML (CDISC ODM) files across separate databases (including
+    arms, events, repeating instruments/events, surveys, and missing data codes),
+    detect choice recoding, probable renames, and broken references, and download
+    offline HTML/CSV audit reports.
 
 Quick Start (Interactive CMD Field Picker):
   1. Unzip this folder anywhere (e.g. C:\Tools\redcap-singleline\).

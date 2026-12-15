@@ -29,7 +29,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from redcap_dict_diff import (  # noqa: E402
     diff_dictionary_files,
-    parse_dictionary_csv,
+    parse_dictionary_any,
     render_diff_csv,
     render_diff_html,
 )
@@ -254,16 +254,19 @@ class RedcapGuiApp:
                 fkey = secrets.token_urlsafe(12)
                 dest = self.temp_dir / f"dict_{fkey}_{fname}"
                 dest.write_bytes(body_bytes)
-                schema = parse_dictionary_csv(dest, label=fname)
+                schema = parse_dictionary_any(dest, label=fname)
                 with self.lock:
                     self.uploaded_files[fkey] = {"path": str(dest), "filename": fname}
+                pm = schema.get("project_metadata") or {}
                 return self._json_response(
                     200,
                     {
                         "file_key": fkey,
                         "filename": fname,
+                        "schema_format": schema["schema_format"],
                         "field_count": schema["field_count"],
                         "form_count": schema["form_count"],
+                        "event_count": len(pm.get("events", [])),
                         "record_id_field": schema["record_id_field"],
                         "warnings": schema["warnings"],
                     },
