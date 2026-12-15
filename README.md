@@ -26,19 +26,21 @@ Flatten any multi-line REDCap CSV/TSV export (classic or longitudinal, raw or la
 - **Output Column Grouping:** Group wide columns **By Field** (`field__ev1, field__ev2, ...`) or **By REDCap Event / Instance** (`--column-order event`: all Event 1 fields first, then Event 2 on a single row)
 - Live 5 / 10 / 20-record single-line preview table and row-integrity verification (`output_rows == unique_records_total`)
 - Save/load `.profile.json` configurations interoperable with the CLI and Antigravity MCP server
+- **Cross-Database Data Dictionary Diff Tab:** Compare any two REDCap Data Dictionary CSV/TSVs across different servers or REDCap versions (supports UI 18-column and API `exportMetadata` snake_case headers), classify changes into 4 severity tiers (`critical`, `high`, `medium`, `low`), detect choice recoding, probable renamed fields, and broken branching/calculation/piping/checkbox references, and export standalone HTML & CSV Audit Reports (`Try Sample Dictionaries` included)
 
 ### 2. Interactive Command Prompt & CLI
 - Double-click `run_converter.bat` or drag any REDCap CSV onto `run_converter.bat` to open the interactive CMD field picker (`1-4, 7:join, 9:wide`).
-- Or run headless with flags / saved profiles:
+- Or run headless with flags / saved profiles, or diff two data dictionaries:
   ```cmd
   run_converter.bat export.csv --profile study.profile.json
   run_converter.bat export.csv -f "age,med_name:join,med_dose_mg:sum,symp___*" -o out_singleline.csv
   run_converter.bat export.csv -m wide --column-order event -o out_by_event.csv
+  python redcap_dict_diff.py dict_a.csv dict_b.csv --label-a "DB A" --label-b "DB B" --html-out report.html --csv-out diff.csv
   ```
 
 ### 3. Antigravity IDE Skill & MCP Server
 - Register `start_mcp.bat` using `mcp_config.snippet.json` in `%USERPROFILE%\.gemini\config\mcp_config.json`.
-- Exposes 4 zero-dependency stdio JSON-RPC 2.0 MCP tools: `inspect_redcap_csv`, `preview_singleline`, `convert_redcap_to_singleline`, and `manage_conversion_profile`.
+- Exposes 5 zero-dependency stdio JSON-RPC 2.0 MCP tools: `inspect_redcap_csv`, `preview_singleline`, `convert_redcap_to_singleline`, `manage_conversion_profile`, and `diff_redcap_dictionaries`.
 - See `SKILL.md` and `ANTIGRAVITY_NEON_PROMPT.md` for workflow setup.
 
 ---
@@ -70,4 +72,5 @@ Run the included end-to-end tests (Python 3 stdlib + Node.js required for JS par
 ```cmd
 python test_redcap_flatten.py
 python test_gui_and_parity.py
+python test_dict_diff_and_parity.py
 ```

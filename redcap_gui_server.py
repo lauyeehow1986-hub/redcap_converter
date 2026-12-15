@@ -27,6 +27,12 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+from redcap_dict_diff import (  # noqa: E402
+    diff_dictionary_files,
+    parse_dictionary_csv,
+    render_diff_csv,
+    render_diff_html,
+)
 from redcap_flatten import VALID_COLUMN_ORDERS, VALID_MODES, convert_redcap, inspect_redcap  # noqa: E402
 
 
@@ -106,6 +112,20 @@ class RedcapGuiApp:
             return p, p.name, None, str(p)
         raise ValueError("Missing file_key or input_path.")
 
+    def _resolve_file(self, file_key: Any, input_path: Any, which: str = "") -> tuple[Path, str]:
+        if file_key:
+            with self.lock:
+                entry = self.uploaded_files.get(str(file_key))
+            if not entry:
+                raise FileNotFoundError(f"Uploaded file session expired or not found ({which}).")
+            return Path(entry["path"]), str(entry["filename"])
+        if input_path:
+            p = Path(str(input_path)).expanduser().resolve()
+            if not p.is_file():
+                raise FileNotFoundError(f"Dictionary file not found ({which}): {p}")
+            return p, p.name
+        raise ValueError(f"Missing file_key or input_path for dictionary {which}.")
+
     def _response(
         self,
         status: int,
@@ -177,11 +197,13 @@ class RedcapGuiApp:
                     return self._json_response(404, {"error": "Download not found or expired."})
                 raw = Path(entry["path"]).read_bytes()
                 dl_name = _safe_filename(str(entry["filename"]), "redcap_singleline.csv")
-                ctype = (
-                    "text/tab-separated-values; charset=utf-8"
-                    if dl_name.lower().endswith(".tsv")
-                    else "text/csv; charset=utf-8"
-                )
+                low_name = dl_name.lower()
+                if low_name.endswith(".html"):
+                    ctype = "text/html; charset=utf-8"
+                elif low_name.endswith(".tsv"):
+                    ctype = "text/tab-separated-values; charset=utf-8"
+                else:
+                    ctype = "text/csv; charset=utf-8"
                 return self._response(
                     200,
                     raw,
@@ -221,6 +243,29 @@ class RedcapGuiApp:
                         "source": "upload",
                         "input_path": None,
                         "inspect": info,
+                    },
+                )
+
+            if parsed.path == "/api/dict/upload":
+                raw_name = unquote(_get_header(headers, "X-Filename", "data_dictionary.csv"))
+                fname = _safe_filename(raw_name, "data_dictionary.csv")
+                if not body_bytes:
+                    return self._json_response(400, {"error": "Uploaded dictionary file is empty."})
+                fkey = secrets.token_urlsafe(12)
+                dest = self.temp_dir / f"dict_{fkey}_{fname}"
+                dest.write_bytes(body_bytes)
+                schema = parse_dictionary_csv(dest, label=fname)
+                with self.lock:
+                    self.uploaded_files[fkey] = {"path": str(dest), "filename": fname}
+                return self._json_response(
+                    200,
+                    {
+                        "file_key": fkey,
+                        "filename": fname,
+                        "field_count": schema["field_count"],
+                        "form_count": schema["form_count"],
+                        "record_id_field": schema["record_id_field"],
+                        "warnings": schema["warnings"],
                     },
                 )
 
@@ -314,6 +359,58 @@ class RedcapGuiApp:
                     res["download_filename"] = dl_name
                     res["output_file"] = None
                 return self._json_response(200, res)
+
+            if parsed.path == "/api/dict/diff":
+                path_a, fname_a = self._resolve_file(body.get("file_key_a"), body.get("input_path_a"), "A")
+                path_b, fname_b = self._resolve_file(body.get("file_key_b"), body.get("input_path_b"), "B")
+                label_a = str(body.get("label_a") or fname_a)
+                label_b = str(body.get("label_b") or fname_b)
+                diff_res = diff_dictionary_files(
+                    path_a,
+                    path_b,
+                    label_a=label_a,
+                    label_b=label_b,
+                    ignore_whitespace_html=bool(body.get("ignore_whitespace_html", False)),
+                    ignore_same_form_reorder=bool(body.get("ignore_same_form_reorder", False)),
+                )
+                return self._json_response(200, diff_res)
+
+            if parsed.path == "/api/dict/report":
+                path_a, fname_a = self._resolve_file(body.get("file_key_a"), body.get("input_path_a"), "A")
+                path_b, fname_b = self._resolve_file(body.get("file_key_b"), body.get("input_path_b"), "B")
+                label_a = str(body.get("label_a") or fname_a)
+                label_b = str(body.get("label_b") or fname_b)
+                fmt = str(body.get("format") or "html").strip().lower()
+                if fmt not in ("html", "csv"):
+                    raise ValueError(f"Unsupported report format '{fmt}'; expected 'html' or 'csv'.")
+                diff_res = diff_dictionary_files(
+                    path_a,
+                    path_b,
+                    label_a=label_a,
+                    label_b=label_b,
+                    ignore_whitespace_html=bool(body.get("ignore_whitespace_html", False)),
+                    ignore_same_form_reorder=bool(body.get("ignore_same_form_reorder", False)),
+                )
+                dl_id = secrets.token_urlsafe(12)
+                if fmt == "html":
+                    dl_name = "redcap_dictionary_diff_report.html"
+                    content = render_diff_html(diff_res)
+                else:
+                    dl_name = "redcap_dictionary_diff.csv"
+                    content = render_diff_csv(diff_res)
+                out_path = self.temp_dir / f"diff_{dl_id}_{dl_name}"
+                out_path.write_text(content, encoding="utf-8", newline="")
+                with self.lock:
+                    self.downloads[dl_id] = {"path": str(out_path), "filename": dl_name}
+                return self._json_response(
+                    200,
+                    {
+                        "download_id": dl_id,
+                        "download_filename": dl_name,
+                        "format": fmt,
+                        "summary": diff_res["summary"],
+                    },
+                )
 
             if parsed.path == "/api/shutdown":
                 if self.on_shutdown is not None:

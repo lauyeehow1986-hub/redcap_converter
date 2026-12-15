@@ -11,6 +11,9 @@ Quick Start (Visual GUI - No CLI Needed):
   - Visually search/filter fields, pick per-field collapse modes, choose Output Column
     Grouping (by field or all fields on Event 1 first then Event 2), preview 5-20 rows,
     and save/load .profile.json files compatible with the CLI and MCP server.
+  - Switch to the "Data Dictionary Diff" tab to compare any two REDCap Data Dictionary
+    CSVs across separate databases (UI 18-col or API snake_case), detect choice recoding,
+    probable renames, and broken references, and download offline HTML/CSV audit reports.
 
 Quick Start (Interactive CMD Field Picker):
   1. Unzip this folder anywhere (e.g. C:\Tools\redcap-singleline\).

@@ -35,6 +35,7 @@ jobs:
         run: |
           python test_redcap_flatten.py
           python test_gui_and_parity.py --require-live-socket
+          python test_dict_diff_and_parity.py --require-live-socket
 
       - name: Stage static GitHub Pages site
         run: |

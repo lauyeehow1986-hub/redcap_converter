@@ -18,10 +18,11 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+from redcap_dict_diff import diff_dictionary_files  # noqa: E402
 from redcap_flatten import VALID_COLUMN_ORDERS, VALID_MODES, convert_redcap, inspect_redcap  # noqa: E402
 
 SERVER_NAME = "redcap-singleline-mcp"
-SERVER_VERSION = "1.0.0"
+SERVER_VERSION = "1.1.0"
 PROTOCOL_VERSION = "2024-11-05"
 
 TOOLS: list[dict[str, Any]] = [
@@ -139,6 +140,36 @@ TOOLS: list[dict[str, Any]] = [
             "required": ["action", "profile_path"],
         },
     },
+    {
+        "name": "diff_redcap_dictionaries",
+        "description": (
+            "Compare two REDCap Data Dictionaries (CSV/TSV, UI 18-col or API snake_case, across different "
+            "REDCap databases) and classify breaking changes, choice recoding, probable renamed variables, "
+            "and broken cross-references, optionally writing standalone HTML and CSV audit reports."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "dict_a_path": {"type": "string", "description": "Path to Baseline / Database A Data Dictionary CSV/TSV"},
+                "dict_b_path": {"type": "string", "description": "Path to Target / Database B Data Dictionary CSV/TSV"},
+                "label_a": {"type": "string", "description": "Optional display label for Database A"},
+                "label_b": {"type": "string", "description": "Optional display label for Database B"},
+                "ignore_whitespace_html": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Ignore HTML/whitespace-only metadata formatting diffs",
+                },
+                "ignore_same_form_reorder": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Ignore field reordering inside the same form",
+                },
+                "html_output_path": {"type": "string", "description": "Optional output path for standalone HTML audit report"},
+                "csv_output_path": {"type": "string", "description": "Optional output path for audit-ready CSV delta table"},
+            },
+            "required": ["dict_a_path", "dict_b_path"],
+        },
+    },
 ]
 
 
@@ -199,6 +230,18 @@ def _dispatch_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             p.write_text(json.dumps(args.get("profile", {}), indent=2), encoding="utf-8")
             return {"status": "saved", "profile_path": str(p.resolve())}
         return {"status": "loaded", "profile": json.loads(p.read_text(encoding="utf-8"))}
+
+    if name == "diff_redcap_dictionaries":
+        return diff_dictionary_files(
+            path_a=args["dict_a_path"],
+            path_b=args["dict_b_path"],
+            label_a=args.get("label_a"),
+            label_b=args.get("label_b"),
+            ignore_whitespace_html=bool(args.get("ignore_whitespace_html", False)),
+            ignore_same_form_reorder=bool(args.get("ignore_same_form_reorder", False)),
+            html_out=args.get("html_output_path") or None,
+            csv_out=args.get("csv_output_path") or None,
+        )
 
     raise ValueError(f"Unknown tool: {name}")
 

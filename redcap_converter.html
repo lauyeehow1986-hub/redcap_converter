@@ -390,6 +390,66 @@
     margin-top: 8px;
     font-size: 12px;
   }
+  .mode-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+  .mode-tab {
+    padding: 8px 16px;
+    border-radius: 9px;
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--muted);
+    font-weight: 700;
+    font-size: 13.5px;
+    cursor: pointer;
+    box-shadow: var(--shadow);
+  }
+  .mode-tab.active {
+    background: var(--primary);
+    color: #fff;
+    border-color: var(--primary);
+  }
+  .dual-drop {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+    gap: 14px;
+  }
+  .dict-slot {
+    border: 1px solid var(--border-soft);
+    background: #fafbfd;
+    border-radius: 10px;
+    padding: 12px;
+  }
+  .dict-slot-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+  .sev-badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+  .sev-critical { background: var(--red-soft); color: var(--red); border: 1px solid #fecaca; }
+  .sev-high { background: #fff7ed; color: #c2410c; border: 1px solid #fed7aa; }
+  .sev-medium { background: var(--blue-soft); color: var(--blue); border: 1px solid var(--blue-border); }
+  .sev-low { background: #f1f5f9; color: #475569; border: 1px solid #cbd5e1; }
+  .diff-val {
+    max-width: 240px;
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-family: var(--mono);
+    font-size: 11.5px;
+  }
   .hidden { display: none !important; }
   .muted { color: var(--muted); }
 </style>
@@ -415,6 +475,12 @@
     <button id="btn-dismiss-status" class="btn btn-sm" type="button">Dismiss</button>
   </div>
 
+  <nav class="mode-tabs" role="tablist" aria-label="Application Workspace">
+    <button id="tab-btn-converter" class="mode-tab active" type="button" role="tab" aria-selected="true">Single-Line Converter</button>
+    <button id="tab-btn-dict-diff" class="mode-tab" type="button" role="tab" aria-selected="false">Data Dictionary Diff</button>
+  </nav>
+
+  <div id="panel-converter">
   <!-- Step 1 -->
   <section class="card">
     <div class="card-header">
@@ -676,6 +742,167 @@
       Select one or more fields in Step 2, then click <strong>Preview Output</strong> or <strong>Convert &amp; Export</strong>.
     </div>
   </section>
+  </div>
+
+  <div id="panel-dict-diff" class="hidden">
+    <section class="card">
+      <div class="card-header">
+        <h2 class="step-title"><span class="step-num">1</span> Compare Two REDCap Data Dictionaries (CSV / TSV)</h2>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <button id="btn-load-sample-dicts" class="btn btn-sm" type="button">Try Sample Dictionaries</button>
+          <button id="btn-run-dict-diff" class="btn btn-primary" type="button" disabled>Compare Dictionaries</button>
+        </div>
+      </div>
+
+      <div class="dual-drop">
+        <div class="dict-slot">
+          <div class="dict-slot-head">
+            <strong>Baseline Dictionary (A)</strong>
+            <span id="dict-meta-a" class="mono muted" style="font-size:12px;">No file loaded</span>
+          </div>
+          <div style="margin-bottom:8px;">
+            <label for="dict-label-a" style="display:block;font-size:12px;font-weight:600;margin-bottom:3px;">Database A Label</label>
+            <input id="dict-label-a" type="text" class="input" style="width:100%;" placeholder="e.g. Hospital A / Production v1">
+          </div>
+          <div id="dict-drop-a" class="dropzone" tabindex="0" role="button" aria-label="Choose or drop Baseline REDCap Data Dictionary">
+            <strong>Drop Baseline Dictionary (A) CSV/TSV</strong>
+            <span>Supports REDCap UI 18-col &amp; API snake_case exports</span>
+            <input id="dict-file-a" type="file" accept=".csv,.tsv,.txt" class="hidden">
+          </div>
+          <details id="dict-python-path-a" class="hidden">
+            <summary>Or load from local file path (Python Engine)</summary>
+            <div style="display:flex;gap:6px;margin-top:8px;">
+              <input id="dict-path-input-a" type="text" class="input mono" style="flex:1;" placeholder="C:\path\to\dict_a.csv">
+              <button id="btn-dict-path-a" class="btn btn-sm" type="button">Load A</button>
+            </div>
+          </details>
+        </div>
+
+        <div class="dict-slot">
+          <div class="dict-slot-head">
+            <strong>Target Dictionary (B)</strong>
+            <span id="dict-meta-b" class="mono muted" style="font-size:12px;">No file loaded</span>
+          </div>
+          <div style="margin-bottom:8px;">
+            <label for="dict-label-b" style="display:block;font-size:12px;font-weight:600;margin-bottom:3px;">Database B Label</label>
+            <input id="dict-label-b" type="text" class="input" style="width:100%;" placeholder="e.g. Hospital B / Staging v2">
+          </div>
+          <div id="dict-drop-b" class="dropzone" tabindex="0" role="button" aria-label="Choose or drop Target REDCap Data Dictionary">
+            <strong>Drop Target Dictionary (B) CSV/TSV</strong>
+            <span>Supports REDCap UI 18-col &amp; API snake_case exports</span>
+            <input id="dict-file-b" type="file" accept=".csv,.tsv,.txt" class="hidden">
+          </div>
+          <details id="dict-python-path-b" class="hidden">
+            <summary>Or load from local file path (Python Engine)</summary>
+            <div style="display:flex;gap:6px;margin-top:8px;">
+              <input id="dict-path-input-b" type="text" class="input mono" style="flex:1;" placeholder="C:\path\to\dict_b.csv">
+              <button id="btn-dict-path-b" class="btn btn-sm" type="button">Load B</button>
+            </div>
+          </details>
+        </div>
+      </div>
+
+      <div style="display:flex;flex-wrap:wrap;gap:16px;margin-top:12px;align-items:center;">
+        <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:13px;">
+          <input id="chk-diff-ignore-html" type="checkbox">
+          <span>Ignore HTML &amp; whitespace-only label/logic formatting diffs</span>
+        </label>
+        <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:13px;">
+          <input id="chk-diff-ignore-reorder" type="checkbox">
+          <span>Ignore same-form field reordering</span>
+        </label>
+      </div>
+    </section>
+
+    <div id="dict-diff-results" class="hidden">
+      <section class="card">
+        <div class="card-header">
+          <h2 class="step-title"><span class="step-num">2</span> Cross-Database Diff Summary &amp; Audit Reports</h2>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;">
+            <button id="btn-download-diff-html" class="btn btn-primary" type="button">Download HTML Audit Report (.html)</button>
+            <button id="btn-download-diff-csv" class="btn btn-success" type="button">Download Audit CSV (.csv)</button>
+          </div>
+        </div>
+
+        <div class="banner banner-warn">
+          <span><strong>Cross-Database Scope Notice:</strong> 18-column REDCap Data Dictionary CSVs compare fields, forms, choice codes, validations, branching logic, calculations, PHI flags, matrices, and action tags. Longitudinal <em>Arms &amp; Events</em>, <em>Repeating Instruments</em>, and <em>Missing Data Codes</em> live in Project Setup / Metadata XML.</span>
+        </div>
+
+        <div id="diff-warnings-box" class="banner banner-err hidden"></div>
+
+        <div class="summary-grid">
+          <div class="stat-box"><div class="stat-label">Critical</div><div id="diff-kpi-critical" class="stat-val" style="color:var(--red);">0</div></div>
+          <div class="stat-box"><div class="stat-label">High</div><div id="diff-kpi-high" class="stat-val" style="color:#c2410c;">0</div></div>
+          <div class="stat-box"><div class="stat-label">Medium</div><div id="diff-kpi-medium" class="stat-val" style="color:var(--blue);">0</div></div>
+          <div class="stat-box"><div class="stat-label">Low</div><div id="diff-kpi-low" class="stat-val" style="color:#475569;">0</div></div>
+          <div class="stat-box"><div class="stat-label">Probable Renames</div><div id="diff-kpi-renames" class="stat-val">0</div></div>
+          <div class="stat-box"><div class="stat-label">Broken Refs</div><div id="diff-kpi-broken" class="stat-val" style="color:var(--red);">0</div></div>
+        </div>
+      </section>
+
+      <section id="diff-renames-box" class="card hidden">
+        <div class="card-header">
+          <h2 class="step-title">Probable Renamed Variables</h2>
+          <span class="muted" style="font-size:12px;">Matched deleted vs. added fields by type, label, choices, and form</span>
+        </div>
+        <div class="table-wrap" style="max-height:260px;">
+          <table>
+            <thead><tr><th>Old Variable (A)</th><th>New Variable (B)</th><th>Form</th><th>Type</th><th>Match</th><th>Evidence</th></tr></thead>
+            <tbody id="diff-renames-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="diff-broken-box" class="card hidden">
+        <div class="card-header">
+          <h2 class="step-title">Broken Cross-References in Target (B)</h2>
+          <span class="muted" style="font-size:12px;">Branching logic, calculations, piping, checkboxes, and action tags referencing missing variables/codes</span>
+        </div>
+        <div class="table-wrap" style="max-height:260px;">
+          <table>
+            <thead><tr><th>Source Field</th><th>Form</th><th>Where</th><th>Reference</th><th>Status</th><th>Details</th></tr></thead>
+            <tbody id="diff-broken-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <h2 class="step-title"><span class="step-num">3</span> Field-by-Field Change Ledger</h2>
+          <span id="diff-showing-count" class="badge badge-privacy">0 changes</span>
+        </div>
+        <div class="toolbar">
+          <input id="diff-search" type="text" class="input" style="min-width:220px;flex:1;" placeholder="Search variable, form, attribute, value, or impact...">
+          <div id="diff-sev-pills" class="pill-group">
+            <button class="pill active" data-sev="all" type="button">All</button>
+            <button class="pill" data-sev="critical" type="button">Critical</button>
+            <button class="pill" data-sev="high" type="button">High</button>
+            <button class="pill" data-sev="medium" type="button">Medium</button>
+            <button class="pill" data-sev="low" type="button">Low</button>
+          </div>
+          <select id="diff-form-filter" aria-label="Filter diff by form"><option value="">All forms</option></select>
+          <select id="diff-type-filter" aria-label="Filter diff by change type"><option value="">All change types</option></select>
+        </div>
+        <div class="table-wrap" style="max-height:460px;">
+          <table>
+            <thead>
+              <tr>
+                <th>Severity</th>
+                <th>Change Type</th>
+                <th>Variable</th>
+                <th>Form</th>
+                <th>Attribute</th>
+                <th>Baseline (A)</th>
+                <th>Target (B)</th>
+                <th>Impact Summary</th>
+              </tr>
+            </thead>
+            <tbody id="diff-changes-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  </div>
 </div>
 
 <input id="profile-file-input" type="file" accept=".json" class="hidden">
@@ -1475,6 +1702,1342 @@
 // REDCAP_CORE_ENGINE_END
 </script>
 
+<script id="redcap-dict-diff-engine">
+// REDCAP_DICT_DIFF_ENGINE_START
+(function (root) {
+  "use strict";
+
+  const CANONICAL_COLUMNS = [
+    "variable_field_name",
+    "form_name",
+    "section_header",
+    "field_type",
+    "field_label",
+    "choices_calculations_or_slider_labels",
+    "field_note",
+    "text_validation_type_or_show_slider_number",
+    "text_validation_min",
+    "text_validation_max",
+    "identifier",
+    "branching_logic",
+    "required_field",
+    "custom_alignment",
+    "question_number",
+    "matrix_group_name",
+    "matrix_ranking",
+    "field_annotation",
+  ];
+
+  const HEADER_SYNONYMS = Object.assign(Object.create(null), {
+    variable_field_name: "variable_field_name",
+    field_name: "variable_field_name",
+    variable_name: "variable_field_name",
+    form_name: "form_name",
+    instrument_name: "form_name",
+    section_header: "section_header",
+    field_type: "field_type",
+    field_label: "field_label",
+    choices_calculations_or_slider_labels: "choices_calculations_or_slider_labels",
+    select_choices_or_calculations: "choices_calculations_or_slider_labels",
+    choices_calculations: "choices_calculations_or_slider_labels",
+    choices: "choices_calculations_or_slider_labels",
+    field_note: "field_note",
+    text_validation_type_or_show_slider_number: "text_validation_type_or_show_slider_number",
+    text_validation_or_show_slider_number: "text_validation_type_or_show_slider_number",
+    text_validation_type: "text_validation_type_or_show_slider_number",
+    text_validation_min: "text_validation_min",
+    text_validation_max: "text_validation_max",
+    identifier: "identifier",
+    branching_logic: "branching_logic",
+    branching_logic_show_field_only_if: "branching_logic",
+    required_field: "required_field",
+    custom_alignment: "custom_alignment",
+    question_number: "question_number",
+    question_number_surveys_only: "question_number",
+    matrix_group_name: "matrix_group_name",
+    matrix_ranking: "matrix_ranking",
+    field_annotation: "field_annotation",
+    action_tags: "field_annotation",
+  });
+
+  const CHOICE_TYPES = new Set(["radio", "dropdown", "checkbox"]);
+  const SAFE_TYPE_SWAP_SET = new Set([
+    "radio->dropdown",
+    "dropdown->radio",
+    "text->notes",
+    "notes->text",
+  ]);
+  const SEVERITY_RANK = { critical: 0, high: 1, medium: 2, low: 3 };
+
+  const SMART_VARIABLES = new Set([
+    "event-name", "event-label", "event-number",
+    "previous-event-name", "previous-event-label",
+    "next-event-name", "next-event-label",
+    "first-event-name", "first-event-label",
+    "last-event-name", "last-event-label",
+    "arm-number", "arm-label",
+    "current-instance", "previous-instance", "next-instance",
+    "first-instance", "last-instance", "new-instance", "event-instance",
+    "user-name", "user-fullname", "user-email",
+    "user-dag-name", "user-dag-id", "user-dag-label",
+    "user-role-id", "user-role-name", "user-role-label",
+    "record-name", "record-dag-name", "record-dag-id", "record-dag-label",
+    "is-form", "is-survey",
+    "form-url", "form-link", "survey-url", "survey-link",
+    "survey-queue-url", "survey-queue-link",
+    "survey-time-completed", "survey-date-completed",
+    "survey-duration", "survey-duration-completed", "survey-return-code",
+    "redcap-base-url", "redcap-version", "redcap-version-url",
+    "project-id", "project-title", "instrument-name", "instrument-label",
+    "aggregate-min", "aggregate-max", "aggregate-mean", "aggregate-median",
+    "aggregate-sum", "aggregate-count", "aggregate-stdev", "aggregate-unique",
+    "calendar-url", "calendar-link",
+    "today", "now", "now-time", "now-mdy", "now-dmy", "today-mdy", "today-dmy",
+  ]);
+
+  const DYNAMIC_ACTION_TAGS = new Set(["@CALCTEXT", "@CALCDATE", "@IF", "@DEFAULT", "@SETVALUE"]);
+
+  const DIFF_CSV_COLUMNS = [
+    "severity", "change_type", "variable_name", "form_a", "form_b",
+    "attribute", "old_value", "new_value", "choice_code", "related_variable", "impact_summary",
+  ];
+
+  function cmpCodePoints(a, b) {
+    if (a < b) return -1;
+    if (a > b) return 1;
+    return 0;
+  }
+
+  function normNl(val) {
+    return String(val || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  }
+
+  function normalizeHeader(raw) {
+    return String(raw || "")
+      .replace(/^\uFEFF/, "")
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "_")
+      .replace(/^_+|_+$/g, "");
+  }
+
+  function normalizeHtmlWs(text) {
+    return String(text || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+  }
+
+  function round3(val) {
+    return Math.floor(val * 1000.0 + 0.5 + 1e-12) / 1000.0;
+  }
+
+  function isAlphaChar(ch) {
+    return Boolean(ch) && /[A-Za-z]/.test(ch);
+  }
+
+  function isAlnumChar(ch) {
+    return Boolean(ch) && /[A-Za-z0-9]/.test(ch);
+  }
+
+  function isSpaceChar(ch) {
+    return Boolean(ch) && /\s/.test(ch);
+  }
+
+  function parseDictRowsRaw(text, delimiter) {
+    const clean = text.length > 0 && text.charCodeAt(0) === 0xFEFF ? text.slice(1) : text;
+    const rawRows = [];
+    let row = [];
+    let cell = "";
+    let inQuotes = false;
+    let atFieldStart = true;
+    const len = clean.length;
+    let i = 0;
+
+    while (i < len) {
+      const ch = clean[i];
+      if (inQuotes) {
+        if (ch === '"') {
+          if (i + 1 < len && clean[i + 1] === '"') {
+            cell += '"';
+            i += 2;
+          } else {
+            inQuotes = false;
+            i += 1;
+          }
+        } else {
+          cell += ch;
+          i += 1;
+        }
+      } else if (atFieldStart && ch === '"') {
+        inQuotes = true;
+        atFieldStart = false;
+        i += 1;
+      } else if (ch === delimiter) {
+        row.push(cell);
+        cell = "";
+        atFieldStart = true;
+        i += 1;
+      } else if (ch === "\r" || ch === "\n") {
+        row.push(cell);
+        rawRows.push(row);
+        row = [];
+        cell = "";
+        atFieldStart = true;
+        if (ch === "\r" && i + 1 < len && clean[i + 1] === "\n") {
+          i += 2;
+        } else {
+          i += 1;
+        }
+      } else {
+        cell += ch;
+        atFieldStart = false;
+        i += 1;
+      }
+    }
+    if (!atFieldStart || row.length > 0 || cell.length > 0) {
+      row.push(cell);
+      rawRows.push(row);
+    }
+    return rawRows;
+  }
+
+  function parseChoices(raw) {
+    if (!raw || !raw.trim()) return [];
+    const items = [];
+    for (const seg of raw.split("|")) {
+      const s = seg.trim();
+      if (!s) continue;
+      const commaIdx = s.indexOf(",");
+      if (commaIdx !== -1) {
+        items.push({
+          code: s.slice(0, commaIdx).trim(),
+          label: s.slice(commaIdx + 1).trim(),
+          index: items.length,
+        });
+      } else {
+        items.push({ code: s, label: "", index: items.length });
+      }
+    }
+    return items;
+  }
+
+  function parseActionTags(annotation) {
+    const text = annotation || "";
+    const n = text.length;
+    let i = 0;
+    const tags = Object.create(null);
+    const notes = [];
+
+    while (i < n) {
+      const ch = text[i];
+      const isTagStart =
+        ch === "@" &&
+        (i === 0 || !(isAlnumChar(text[i - 1]) || text[i - 1] === "_")) &&
+        i + 1 < n &&
+        isAlphaChar(text[i + 1]);
+      if (!isTagStart) {
+        notes.push(ch);
+        i += 1;
+        continue;
+      }
+
+      let j = i + 1;
+      while (j < n && (isAlnumChar(text[j]) || text[j] === "_" || text[j] === "-")) {
+        j += 1;
+      }
+      const tagName = text.slice(i, j).toUpperCase();
+      let val = "";
+
+      if (j < n && (text[j] === "=" || text[j] === "(")) {
+        let k = j;
+        if (text[k] === "=") {
+          k += 1;
+          while (k < n && (text[k] === " " || text[k] === "\t")) k += 1;
+          if (k < n && (text[k] === "'" || text[k] === '"' || text[k] === "(")) {
+            const opener = text[k];
+            const closer = opener === "(" ? ")" : opener;
+            let depth = opener === "(" ? 1 : 0;
+            let inQ = opener === "'" || opener === '"' ? opener : "";
+            k += 1;
+            while (k < n) {
+              const c = text[k];
+              if (opener === "'" || opener === '"') {
+                if (c === "\\" && k + 1 < n) { k += 2; continue; }
+                if (c === closer) { k += 1; break; }
+                k += 1;
+              } else {
+                if (inQ) {
+                  if (c === "\\" && k + 1 < n) { k += 2; continue; }
+                  if (c === inQ) inQ = "";
+                } else {
+                  if (c === "'" || c === '"') inQ = c;
+                  else if (c === "(") depth += 1;
+                  else if (c === ")") {
+                    depth -= 1;
+                    if (depth === 0) { k += 1; break; }
+                  }
+                }
+                k += 1;
+              }
+            }
+          } else {
+            while (k < n && !isSpaceChar(text[k])) k += 1;
+          }
+          val = text.slice(j, k).trim();
+          j = k;
+        } else {
+          let depth = 0;
+          let inQ = "";
+          let k = j;
+          while (k < n) {
+            const c = text[k];
+            if (inQ) {
+              if (c === "\\" && k + 1 < n) { k += 2; continue; }
+              if (c === inQ) inQ = "";
+            } else {
+              if (c === "'" || c === '"') inQ = c;
+              else if (c === "(") depth += 1;
+              else if (c === ")") {
+                depth -= 1;
+                if (depth === 0) { k += 1; break; }
+              }
+            }
+            k += 1;
+          }
+          val = text.slice(j, k).trim();
+          j = k;
+        }
+      }
+
+      tags[tagName] = val;
+      i = j;
+    }
+
+    const freeNote = notes.join("").replace(/\s+/g, " ").trim();
+    return [tags, freeNote];
+  }
+
+  function tokenJaccard(a, b) {
+    const ta = new Set(normalizeHtmlWs(a).toLowerCase().match(/[a-z0-9]+/g) || []);
+    const tb = new Set(normalizeHtmlWs(b).toLowerCase().match(/[a-z0-9]+/g) || []);
+    if (ta.size === 0 && tb.size === 0) return 1.0;
+    if (ta.size === 0 || tb.size === 0) return 0.0;
+    let inter = 0;
+    for (const t of ta) if (tb.has(t)) inter += 1;
+    const union = ta.size + tb.size - inter;
+    return inter / union;
+  }
+
+  function charBigramDice(a, b) {
+    const sa = normalizeHtmlWs(a).toLowerCase().replace(/[^a-z0-9]+/g, "");
+    const sb = normalizeHtmlWs(b).toLowerCase().replace(/[^a-z0-9]+/g, "");
+    if (!sa && !sb) return 1.0;
+    if (sa.length < 2 || sb.length < 2) return sa === sb ? 1.0 : 0.0;
+    const ca = Object.create(null);
+    const cb = Object.create(null);
+    for (let i = 0; i < sa.length - 1; i += 1) {
+      const bg = sa.slice(i, i + 2);
+      ca[bg] = (ca[bg] || 0) + 1;
+    }
+    for (let i = 0; i < sb.length - 1; i += 1) {
+      const bg = sb.slice(i, i + 2);
+      cb[bg] = (cb[bg] || 0) + 1;
+    }
+    let overlap = 0;
+    for (const bg of Object.keys(ca)) {
+      if (bg in cb) overlap += Math.min(ca[bg], cb[bg]);
+    }
+    const total = (sa.length - 1) + (sb.length - 1);
+    return total ? (2.0 * overlap / total) : 0.0;
+  }
+
+  function lcsSet(seqA, seqB) {
+    const m = seqA.length;
+    const n = seqB.length;
+    if (m === 0 || n === 0) return new Set();
+    const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+    for (let i = m - 1; i >= 0; i -= 1) {
+      const ai = seqA[i];
+      for (let j = n - 1; j >= 0; j -= 1) {
+        if (ai === seqB[j]) dp[i][j] = 1 + dp[i + 1][j + 1];
+        else dp[i][j] = dp[i + 1][j] >= dp[i][j + 1] ? dp[i + 1][j] : dp[i][j + 1];
+      }
+    }
+    const keep = new Set();
+    let i = 0;
+    let j = 0;
+    while (i < m && j < n) {
+      if (seqA[i] === seqB[j]) {
+        keep.add(seqA[i]);
+        i += 1;
+        j += 1;
+      } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+        i += 1;
+      } else {
+        j += 1;
+      }
+    }
+    return keep;
+  }
+
+  function parseDictionaryText(rawText, label, filename) {
+    const clean = normNl(rawText).replace(/^\uFEFF/, "");
+    const fname = filename || label || "dictionary.csv";
+    const delim = root.RedcapEngine.detectDelimiter(clean, fname);
+    const rawTable = parseDictRowsRaw(clean, delim);
+    if (!rawTable || rawTable.length === 0) {
+      throw new Error("Data dictionary '" + fname + "' is empty.");
+    }
+
+    const rawHeaders = rawTable[0];
+    const normHeaders = rawHeaders.map(normalizeHeader);
+    const colMap = Object.create(null);
+    for (let idx = 0; idx < normHeaders.length; idx += 1) {
+      const canon = HEADER_SYNONYMS[normHeaders[idx]];
+      if (canon && !(canon in colMap)) colMap[canon] = idx;
+    }
+
+    const required = ["variable_field_name", "form_name", "field_type"];
+    const missingReq = required.filter((r) => !(r in colMap));
+    if (missingReq.length > 0) {
+      throw new Error(
+        "'" + fname + "' is missing required REDCap dictionary columns: [" +
+        missingReq.join(", ") + "]."
+      );
+    }
+
+    const warnings = [];
+    const fields = [];
+    const seenVars = new Set();
+    const forms = [];
+    const formsSeen = new Set();
+    const formCounters = Object.create(null);
+    const dispLabel = (label || "").trim() || fname;
+
+    for (let rIdx = 1; rIdx < rawTable.length; rIdx += 1) {
+      const row = rawTable[rIdx];
+      if (!row.some((c) => String(c || "").trim() !== "")) continue;
+
+      const rec = Object.create(null);
+      for (const canon of CANONICAL_COLUMNS) {
+        const cidx = canon in colMap ? colMap[canon] : -1;
+        const val = cidx >= 0 && cidx < row.length ? row[cidx] : "";
+        rec[canon] = normNl(val);
+      }
+
+      const varName = rec.variable_field_name.trim();
+      if (!varName) {
+        warnings.push("Row " + (rIdx + 1) + " skipped: blank variable_field_name.");
+        continue;
+      }
+      rec.variable_field_name = varName;
+      rec.form_name = rec.form_name.trim();
+      rec.field_type = rec.field_type.trim().toLowerCase();
+
+      if (seenVars.has(varName)) {
+        warnings.push("Duplicate variable_field_name '" + varName + "' at row " + (rIdx + 1) + " (kept first).");
+        continue;
+      }
+      seenVars.add(varName);
+
+      const frm = rec.form_name;
+      if (frm && !formsSeen.has(frm)) {
+        formsSeen.add(frm);
+        forms.push(frm);
+      }
+      const formIdx = (formCounters[frm] || 0) + 1;
+      formCounters[frm] = formIdx;
+
+      let choices = [];
+      if (CHOICE_TYPES.has(rec.field_type)) {
+        choices = parseChoices(rec.choices_calculations_or_slider_labels);
+        const seenCodes = new Set();
+        for (const ch of choices) {
+          if (seenCodes.has(ch.code)) {
+            warnings.push("Duplicate choice code '" + ch.code + "' in field '" + varName + "' (" + dispLabel + ").");
+          }
+          seenCodes.add(ch.code);
+        }
+      }
+
+      const [tags, noteFree] = parseActionTags(rec.field_annotation);
+      rec.row_index = fields.length + 1;
+      rec.form_index = formIdx;
+      rec.choices = choices;
+      rec.action_tags = tags;
+      rec.annotation_note = noteFree;
+      fields.push(rec);
+    }
+
+    if (fields.length === 0) {
+      throw new Error("No valid field definitions found in '" + fname + "'.");
+    }
+
+    return {
+      schema_format: "redcap_csv_dictionary_v1",
+      label: dispLabel,
+      filename: fname,
+      detected_columns: CANONICAL_COLUMNS.filter((c) => c in colMap),
+      field_count: fields.length,
+      form_count: forms.length,
+      record_id_field: fields[0].variable_field_name,
+      forms,
+      fields,
+      warnings,
+    };
+  }
+
+  function matchProbableRenames(removedFields, addedFields) {
+    const candidates = [];
+    for (const fa of removedFields) {
+      const va = fa.variable_field_name;
+      const ta = fa.field_type;
+      const ca = fa.choices;
+      const caLabels = ca.map((c) => c.label).join(" ");
+      for (const fb of addedFields) {
+        const vb = fb.variable_field_name;
+        const tb = fb.field_type;
+        const cb = fb.choices;
+        const cbLabels = cb.map((c) => c.label).join(" ");
+
+        let typeScore = 0.0;
+        let typeReason = "";
+        if (ta === tb) {
+          typeScore = 0.25;
+          typeReason = "same field_type (" + tb + ")";
+        } else if (SAFE_TYPE_SWAP_SET.has(ta + "->" + tb)) {
+          typeScore = 0.15;
+          typeReason = "compatible field_type (" + ta + " -> " + tb + ")";
+        }
+
+        const labelSim = tokenJaccard(fa.field_label, fb.field_label);
+        const bothChoice = CHOICE_TYPES.has(ta) && CHOICE_TYPES.has(tb);
+        let choiceSim = 0.0;
+        let choiceScore = 0.0;
+        if (bothChoice) {
+          choiceSim = tokenJaccard(caLabels, cbLabels);
+          choiceScore = 0.20 * choiceSim;
+        } else {
+          choiceSim = (!fa.choices_calculations_or_slider_labels.trim() && !fb.choices_calculations_or_slider_labels.trim()) ? 1.0 : 0.0;
+          choiceScore = choiceSim === 1.0 ? 0.20 : 0.0;
+        }
+
+        const formScore = (fa.form_name && fa.form_name === fb.form_name) ? 0.10 : 0.0;
+        const nameSim = Math.max(
+          tokenJaccard(va.replace(/_/g, " "), vb.replace(/_/g, " ")),
+          charBigramDice(va, vb)
+        );
+        const nameScore = 0.05 * nameSim;
+
+        const total = typeScore + 0.40 * labelSim + choiceScore + formScore + nameScore;
+        if (total < 0.60) continue;
+        if (!(labelSim >= 0.45 || (bothChoice && choiceSim >= 0.70 && ca.length > 0 && cb.length > 0))) {
+          continue;
+        }
+
+        const reasons = [];
+        if (typeReason) reasons.push(typeReason);
+        if (labelSim >= 0.45) reasons.push("label similarity " + Math.trunc(labelSim * 100) + "%");
+        if (bothChoice && choiceSim >= 0.50) reasons.push("choice similarity " + Math.trunc(choiceSim * 100) + "%");
+        if (formScore > 0) reasons.push("same form (" + fb.form_name + ")");
+        if (nameSim >= 0.30) reasons.push("similar variable name");
+
+        candidates.push({ total, va, vb, fa, fb, reasons });
+      }
+    }
+
+    candidates.sort((x, y) => {
+      const xr = Math.round(x.total * 1e6);
+      const yr = Math.round(y.total * 1e6);
+      if (xr !== yr) return yr - xr;
+      const cv = cmpCodePoints(x.va, y.va);
+      if (cv !== 0) return cv;
+      return cmpCodePoints(x.vb, y.vb);
+    });
+
+    const usedOld = new Set();
+    const usedNew = new Set();
+    const renames = [];
+    for (const cand of candidates) {
+      if (usedOld.has(cand.va) || usedNew.has(cand.vb)) continue;
+      usedOld.add(cand.va);
+      usedNew.add(cand.vb);
+      renames.push({
+        old_variable: cand.va,
+        new_variable: cand.vb,
+        form_a: cand.fa.form_name,
+        form_b: cand.fb.form_name,
+        field_type_a: cand.fa.field_type,
+        field_type_b: cand.fb.field_type,
+        score: round3(cand.total),
+        reasons: cand.reasons,
+      });
+    }
+    return renames;
+  }
+
+  function parseBound(val) {
+    const s = String(val || "").trim();
+    if (!s) return null;
+    if (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(s)) {
+      const num = Number(s);
+      if (Number.isFinite(num)) return ["num", num];
+    }
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return ["date", s];
+    return ["str", s];
+  }
+
+  function compareBound(attr, va, vb) {
+    const isMin = attr === "text_validation_min";
+    const pa = parseBound(va);
+    const pb = parseBound(vb);
+    if (pa === null && pb !== null) {
+      return ["critical", "validation_bounds_tightened", "Added validation " + (isMin ? "minimum" : "maximum") + " bound '" + vb + "'"];
+    }
+    if (pa !== null && pb === null) {
+      return ["medium", "validation_bounds_relaxed", "Removed validation " + (isMin ? "minimum" : "maximum") + " bound '" + va + "'"];
+    }
+    if (pa !== null && pb !== null && pa[0] === pb[0] && (pa[0] === "num" || pa[0] === "date")) {
+      const aVal = pa[1];
+      const bVal = pb[1];
+      if (aVal === bVal) {
+        return ["low", "validation_bounds_formatting", "Reformatted bound text ('" + va + "' -> '" + vb + "')"];
+      }
+      const tightened = isMin ? (bVal > aVal) : (bVal < aVal);
+      if (tightened) {
+        return ["critical", "validation_bounds_tightened", "Tightened validation " + (isMin ? "min" : "max") + " from '" + va + "' to '" + vb + "'"];
+      }
+      return ["medium", "validation_bounds_relaxed", "Relaxed validation " + (isMin ? "min" : "max") + " from '" + va + "' to '" + vb + "'"];
+    }
+    return ["high", "validation_bounds_changed", "Changed " + attr + " from '" + va + "' to '" + vb + "'"];
+  }
+
+  function valCategory(vtype) {
+    const v = String(vtype || "").trim().toLowerCase();
+    if (!v) return "";
+    if (v.startsWith("datetime")) return "datetime";
+    if (v.startsWith("date")) return "date";
+    if (v.startsWith("time")) return "time";
+    if (v === "integer" || v.startsWith("number")) return "numeric";
+    return v;
+  }
+
+  function tagsEqual(a, b) {
+    const ka = Object.keys(a);
+    const kb = Object.keys(b);
+    if (ka.length !== kb.length) return false;
+    for (const k of ka) {
+      if (!(k in b) || a[k] !== b[k]) return false;
+    }
+    return true;
+  }
+
+  function scanBrokenReferences(schemaA, schemaB) {
+    const fieldsAMap = Object.create(null);
+    for (const f of schemaA.fields) fieldsAMap[f.variable_field_name] = f;
+    const fieldsBMap = Object.create(null);
+    for (const f of schemaB.fields) fieldsBMap[f.variable_field_name] = f;
+
+    const validComplete = new Set(schemaB.forms.filter(Boolean).map((frm) => frm + "_complete"));
+    const codeSetsB = Object.create(null);
+    for (const fb of schemaB.fields) {
+      if (fb.field_type === "checkbox") {
+        codeSetsB[fb.variable_field_name] = new Set(fb.choices.map((c) => c.code));
+      }
+    }
+
+    const seenRefs = new Set();
+    const broken = [];
+
+    function recordBroken(srcField, srcAttr, rawRef, targetVar, missingCode, reason) {
+      const key = srcField.variable_field_name + "\0" + srcAttr + "\0" + rawRef;
+      if (seenRefs.has(key)) return;
+      seenRefs.add(key);
+      broken.push({
+        source_variable: srcField.variable_field_name,
+        source_form: srcField.form_name,
+        source_attribute: srcAttr,
+        target_reference: rawRef,
+        target_variable: targetVar,
+        missing_choice_code: missingCode,
+        status: targetVar in fieldsAMap ? "newly_broken" : "missing_in_target",
+        reason,
+      });
+    }
+
+    const varTokenRe = /^[A-Za-z_][A-Za-z0-9_]*$/;
+    const cbPat = /^([A-Za-z0-9_]+)\(([^()]+)\)(?::[A-Za-z0-9_-]+)?$/;
+
+    for (const fb of schemaB.fields) {
+      const contexts = [];
+      if (fb.branching_logic.trim()) contexts.push(["branching_logic", fb.branching_logic, true]);
+      if ((fb.field_type === "calc" || fb.field_type === "sql") && fb.choices_calculations_or_slider_labels.trim()) {
+        contexts.push(["choices_calculations_or_slider_labels", fb.choices_calculations_or_slider_labels, true]);
+      }
+      for (const [tag, payload] of Object.entries(fb.action_tags)) {
+        if (DYNAMIC_ACTION_TAGS.has(tag) && payload) {
+          contexts.push(["field_annotation (" + tag + ")", payload, true]);
+        }
+      }
+      for (const tAttr of ["field_label", "section_header", "field_note"]) {
+        if (fb[tAttr].trim()) contexts.push([tAttr, fb[tAttr], false]);
+      }
+
+      for (const [srcAttr, txt, isStrictLogic] of contexts) {
+        for (const m of txt.matchAll(/\[([^\[\]]+)\]/g)) {
+          const endPos = m.index + m[0].length;
+          const rest = txt.slice(endPos);
+          if (rest.trimStart().startsWith("[")) continue;
+
+          const inner = m[1].trim();
+          if (!inner) continue;
+          const rawRef = "[" + inner + "]";
+
+          const cbMatch = cbPat.exec(inner);
+          if (cbMatch) {
+            const varName = cbMatch[1].trim();
+            const cbCode = cbMatch[2].trim();
+            if (!varTokenRe.test(varName)) continue;
+            if (validComplete.has(varName)) continue;
+            if (!(varName in fieldsBMap)) {
+              recordBroken(fb, srcAttr, rawRef, varName, cbCode, "References missing checkbox variable '" + varName + "'");
+            } else {
+              const tf = fieldsBMap[varName];
+              if (tf.field_type !== "checkbox") {
+                recordBroken(fb, srcAttr, rawRef, varName, cbCode, "Checkbox syntax '(" + cbCode + ")' points to '" + varName + "' whose type is '" + tf.field_type + "'");
+              } else if (!codeSetsB[varName] || !codeSetsB[varName].has(cbCode)) {
+                recordBroken(fb, srcAttr, rawRef, varName, cbCode, "Checkbox choice code '" + cbCode + "' no longer exists on '" + varName + "'");
+              }
+            }
+            continue;
+          }
+
+          const colonIdx = inner.indexOf(":");
+          const base = (colonIdx !== -1 ? inner.slice(0, colonIdx) : inner).trim();
+          const baseLower = base.toLowerCase();
+          if (SMART_VARIABLES.has(baseLower) || base.includes("-")) continue;
+          if (!varTokenRe.test(base)) continue;
+          if (/^\d+$/.test(base)) continue;
+          if (validComplete.has(base)) continue;
+
+          if (!isStrictLogic) {
+            const isPiping = (base in fieldsAMap) || inner.includes(":") || (base.includes("_") && !base.startsWith("_"));
+            if (!isPiping) continue;
+          }
+
+          if (!(base in fieldsBMap)) {
+            recordBroken(fb, srcAttr, rawRef, base, "", "References variable '" + base + "' which does not exist in target dictionary");
+          }
+        }
+
+        for (const em of txt.matchAll(/\{([a-z][a-z0-9_]*)(?::[^}; \r\n]+)?\}/g)) {
+          const varName = em[1].trim();
+          if (validComplete.has(varName) || SMART_VARIABLES.has(varName)) continue;
+          if (!(varName in fieldsBMap)) {
+            recordBroken(fb, srcAttr, em[0], varName, "", "Embedded field reference '" + em[0] + "' does not exist in target dictionary");
+          }
+        }
+      }
+    }
+
+    broken.sort((a, b) => (
+      cmpCodePoints(a.source_form, b.source_form) ||
+      cmpCodePoints(a.source_variable, b.source_variable) ||
+      cmpCodePoints(a.source_attribute, b.source_attribute) ||
+      cmpCodePoints(a.target_reference, b.target_reference)
+    ));
+    return broken;
+  }
+
+  function diffDictionaries(schemaA, schemaB, opts) {
+    const o = opts || {};
+    const ignoreWsHtml = Boolean(o.ignore_whitespace_html);
+    const ignoreReorder = Boolean(o.ignore_same_form_reorder);
+
+    const fieldsAMap = Object.create(null);
+    for (const f of schemaA.fields) fieldsAMap[f.variable_field_name] = f;
+    const fieldsBMap = Object.create(null);
+    for (const f of schemaB.fields) fieldsBMap[f.variable_field_name] = f;
+
+    const removedVars = schemaA.fields.filter((f) => !(f.variable_field_name in fieldsBMap)).map((f) => f.variable_field_name);
+    const addedVars = schemaB.fields.filter((f) => !(f.variable_field_name in fieldsAMap)).map((f) => f.variable_field_name);
+    const commonVars = schemaB.fields.filter((f) => f.variable_field_name in fieldsAMap).map((f) => f.variable_field_name);
+
+    const removedFields = removedVars.map((v) => fieldsAMap[v]);
+    const addedFields = addedVars.map((v) => fieldsBMap[v]);
+
+    const probableRenames = matchProbableRenames(removedFields, addedFields);
+    const renameByOld = Object.create(null);
+    const renameByNew = Object.create(null);
+    for (const r of probableRenames) {
+      renameByOld[r.old_variable] = r;
+      renameByNew[r.new_variable] = r;
+    }
+
+    const changes = [];
+    function addChange(sev, ctype, vname, frmA, frmB, attr, oldV, newV, impact, choiceCode, relVar) {
+      changes.push({
+        severity: sev,
+        change_type: ctype,
+        variable_name: vname,
+        form_a: frmA,
+        form_b: frmB,
+        attribute: attr,
+        old_value: oldV,
+        new_value: newV,
+        choice_code: choiceCode || "",
+        related_variable: relVar || "",
+        impact_summary: impact,
+      });
+    }
+
+    // 1. Record ID
+    const recA = schemaA.record_id_field;
+    const recB = schemaB.record_id_field;
+    if (recA !== recB) {
+      addChange(
+        "critical",
+        "record_id_changed",
+        recB,
+        schemaA.fields[0].form_name,
+        schemaB.fields[0].form_name,
+        "variable_field_name",
+        recA,
+        recB,
+        "Primary record ID variable changed from '" + recA + "' to '" + recB + "'; cross-database record linkage will fail unless mapped.",
+        "",
+        recA
+      );
+    }
+
+    // 2. Forms added/removed
+    const formsASet = new Set(schemaA.forms);
+    const formsBSet = new Set(schemaB.forms);
+    const formsRemoved = schemaA.forms.filter((frm) => !formsBSet.has(frm));
+    const formsAdded = schemaB.forms.filter((frm) => !formsASet.has(frm));
+
+    for (const frm of formsRemoved) {
+      const cnt = schemaA.fields.filter((f) => f.form_name === frm).length;
+      addChange("high", "form_removed", "", frm, "", "form_name", frm, "",
+        "Form '" + frm + "' (" + cnt + " fields) present in " + schemaA.label + " is absent in " + schemaB.label + ".");
+    }
+    for (const frm of formsAdded) {
+      const cnt = schemaB.fields.filter((f) => f.form_name === frm).length;
+      addChange("medium", "form_added", "", "", frm, "form_name", "", frm,
+        "New form '" + frm + "' (" + cnt + " fields) exists only in " + schemaB.label + ".");
+    }
+
+    // 3. Removed & Added fields
+    for (const fa of removedFields) {
+      const va = fa.variable_field_name;
+      const ren = renameByOld[va] || null;
+      const rel = ren ? ren.new_variable : "";
+      const summary = ren
+        ? ("Deleted from " + schemaB.label + " \u2014 probable rename to '" + rel + "' (" + Math.trunc(ren.score * 100) + "% match).")
+        : ("Variable '" + va + "' (" + fa.field_type + ") exists in " + schemaA.label + " but is missing from " + schemaB.label + ".");
+      addChange("critical", "field_removed", va, fa.form_name, "", "variable_field_name",
+        fa.field_type + ": " + normalizeHtmlWs(fa.field_label).slice(0, 120), "", summary, "", rel);
+    }
+    for (const fb of addedFields) {
+      const vb = fb.variable_field_name;
+      const ren = renameByNew[vb] || null;
+      const rel = ren ? ren.old_variable : "";
+      const summary = ren
+        ? ("Added in " + schemaB.label + " \u2014 probable rename from '" + rel + "' (" + Math.trunc(ren.score * 100) + "% match).")
+        : ("New variable '" + vb + "' (" + fb.field_type + ") added in " + schemaB.label + ".");
+      addChange("medium", "field_added", vb, "", fb.form_name, "variable_field_name", "",
+        fb.field_type + ": " + normalizeHtmlWs(fb.field_label).slice(0, 120), summary, "", rel);
+    }
+
+    // 4. Common fields
+    const modifiedVars = new Set();
+    for (const vname of commonVars) {
+      const fa = fieldsAMap[vname];
+      const fb = fieldsBMap[vname];
+      const frmA = fa.form_name;
+      const frmB = fb.form_name;
+      const beforeLen = changes.length;
+
+      if (frmA !== frmB) {
+        addChange("high", "field_moved_form", vname, frmA, frmB, "form_name", frmA, frmB,
+          "Field moved from form '" + frmA + "' to '" + frmB + "'; check event designations and repeating instruments.");
+      }
+
+      const ta = fa.field_type;
+      const tb = fb.field_type;
+      if (ta !== tb) {
+        if (SAFE_TYPE_SWAP_SET.has(ta + "->" + tb)) {
+          addChange("medium", "field_type_changed_safe", vname, frmA, frmB, "field_type", ta, tb,
+            "Compatible field type change (" + ta + " -> " + tb + "); underlying storage format is preserved.");
+        } else {
+          addChange("critical", "field_type_changed_breaking", vname, frmA, frmB, "field_type", ta, tb,
+            "Breaking field type change (" + ta + " -> " + tb + "); existing data cannot be cleanly imported/merged across databases.");
+        }
+      }
+
+      const rawCa = fa.choices_calculations_or_slider_labels;
+      const rawCb = fb.choices_calculations_or_slider_labels;
+      if (CHOICE_TYPES.has(ta) && CHOICE_TYPES.has(tb)) {
+        const caList = fa.choices;
+        const cbList = fb.choices;
+        const caMap = Object.create(null);
+        for (const item of caList) if (!(item.code in caMap)) caMap[item.code] = item;
+        const cbMap = Object.create(null);
+        for (const item of cbList) if (!(item.code in cbMap)) cbMap[item.code] = item;
+
+        const otherLabelsNorm = Object.create(null);
+        for (const c of caList) otherLabelsNorm[c.code] = normalizeHtmlWs(c.label).toLowerCase();
+        const hasCheckbox = ta === "checkbox" || tb === "checkbox";
+
+        for (const itemA of caList) {
+          const code = itemA.code;
+          if (!(code in cbMap)) {
+            const extra = hasCheckbox ? (" Deleting checkbox option permanently drops '" + vname + "___" + code + "' data.") : "";
+            addChange("critical", "choice_code_removed", vname, frmA, frmB, "choices_calculations_or_slider_labels",
+              code + ", " + itemA.label, "", "Choice code '" + code + "' ('" + itemA.label + "') removed." + extra, code);
+          } else {
+            const la = itemA.label;
+            const lb = cbMap[code].label;
+            if (la !== lb) {
+              if (normalizeHtmlWs(la).toLowerCase() === normalizeHtmlWs(lb).toLowerCase()) {
+                if (!ignoreWsHtml) {
+                  addChange("low", "choice_label_formatting", vname, frmA, frmB, "choices_calculations_or_slider_labels",
+                    code + ", " + la, code + ", " + lb, "Whitespace/HTML formatting change on choice code '" + code + "'.", code);
+                }
+              } else {
+                const lbNorm = normalizeHtmlWs(lb).toLowerCase();
+                let swapped = false;
+                for (const [oc, ol] of Object.entries(otherLabelsNorm)) {
+                  if (oc !== code && ol === lbNorm) { swapped = true; break; }
+                }
+                const sim = Math.max(tokenJaccard(la, lb), charBigramDice(la, lb));
+                if (swapped || sim < 0.45) {
+                  addChange("critical", "choice_code_recoded", vname, frmA, frmB, "choices_calculations_or_slider_labels",
+                    code + ", " + la, code + ", " + lb,
+                    "Choice code '" + code + "' changed meaning ('" + la + "' -> '" + lb + "'); causes silent data corruption if raw values are merged.", code);
+                } else {
+                  addChange("medium", "choice_label_edited", vname, frmA, frmB, "choices_calculations_or_slider_labels",
+                    code + ", " + la, code + ", " + lb,
+                    "Choice code '" + code + "' label updated ('" + la + "' -> '" + lb + "') with same underlying code.", code);
+                }
+              }
+            }
+          }
+        }
+
+        for (const itemB of cbList) {
+          const code = itemB.code;
+          if (!(code in caMap)) {
+            addChange("medium", "choice_code_added", vname, frmA, frmB, "choices_calculations_or_slider_labels",
+              "", code + ", " + itemB.label, "New choice option '" + code + ", " + itemB.label + "' added.", code);
+          }
+        }
+
+        const codesAOrder = caList.map((c) => c.code);
+        const codesBOrder = cbList.map((c) => c.code);
+        const sameSet = new Set(codesAOrder).size === new Set(codesBOrder).size &&
+          codesAOrder.every((c) => c in cbMap);
+        const sameSeq = codesAOrder.length === codesBOrder.length && codesAOrder.every((c, idx) => c === codesBOrder[idx]);
+        if (sameSet && !sameSeq && Object.keys(caMap).every((c) => caMap[c].label === cbMap[c].label)) {
+          addChange("low", "choice_order_changed", vname, frmA, frmB, "choices_calculations_or_slider_labels",
+            codesAOrder.join(" | "), codesBOrder.join(" | "),
+            "Choice display sequence changed while preserving all codes and labels.");
+        }
+      } else if (rawCa.trim() !== rawCb.trim()) {
+        if (ta === "calc" || ta === "sql" || tb === "calc" || tb === "sql") {
+          const isSql = ta === "sql" || tb === "sql";
+          addChange("high", "calculation_changed", vname, frmA, frmB, "choices_calculations_or_slider_labels",
+            rawCa.trim(), rawCb.trim(), (isSql ? "SQL query" : "Calculated formula") + " modified.");
+        } else if (ta === "slider" || tb === "slider") {
+          addChange("low", "slider_labels_changed", vname, frmA, frmB, "choices_calculations_or_slider_labels",
+            rawCa.trim(), rawCb.trim(), "Slider anchor labels changed.");
+        } else {
+          addChange("medium", "choices_or_calc_changed", vname, frmA, frmB, "choices_calculations_or_slider_labels",
+            rawCa.trim(), rawCb.trim(), "Choices/calculations column value changed alongside field type change.");
+        }
+      }
+
+      const idA = fa.identifier.trim().toLowerCase() === "y";
+      const idB = fb.identifier.trim().toLowerCase() === "y";
+      if (idA !== idB) {
+        addChange("critical", "identifier_phi_changed", vname, frmA, frmB, "identifier",
+          idA ? "y" : "", idB ? "y" : "",
+          "PHI Identifier flag " + (idB ? "enabled" : "removed") + "; impacts de-identified exports and HIPAA/PDPA compliance.");
+      }
+
+      const vaVal = fa.text_validation_type_or_show_slider_number.trim();
+      const vbVal = fb.text_validation_type_or_show_slider_number.trim();
+      if (vaVal !== vbVal) {
+        const autoOnly = (tb === "dropdown") && ["", "autocomplete"].includes(vaVal.toLowerCase()) && ["", "autocomplete"].includes(vbVal.toLowerCase());
+        const catA = valCategory(vaVal);
+        const catB = valCategory(vbVal);
+        if (tb === "slider" || autoOnly) {
+          addChange("low", "validation_ui_option_changed", vname, frmA, frmB, "text_validation_type_or_show_slider_number",
+            vaVal, vbVal, "UI option (slider number display or dropdown autocomplete) changed.");
+        } else if (["date", "datetime", "time"].includes(catA) && catA === catB) {
+          addChange("critical", "validation_format_mismatch", vname, frmA, frmB, "text_validation_type_or_show_slider_number",
+            vaVal, vbVal, "Date/time format mismatch ('" + vaVal + "' vs '" + vbVal + "'); breaks cross-database parsing and imports.");
+        } else if (vbVal === "" || (vaVal.toLowerCase() === "integer" && vbVal.toLowerCase().startsWith("number"))) {
+          addChange("medium", "validation_relaxed", vname, frmA, frmB, "text_validation_type_or_show_slider_number",
+            vaVal, vbVal, "Text validation relaxed from '" + vaVal + "' to '" + (vbVal || "none") + "'.");
+        } else {
+          addChange("critical", "validation_tightened_or_incompatible", vname, frmA, frmB, "text_validation_type_or_show_slider_number",
+            vaVal, vbVal, "Text validation changed from '" + (vaVal || "none") + "' to '" + vbVal + "'; existing values may fail validation.");
+        }
+      }
+
+      for (const bAttr of ["text_validation_min", "text_validation_max"]) {
+        const ba = fa[bAttr].trim();
+        const bb = fb[bAttr].trim();
+        if (ba !== bb) {
+          const [sev, ctype, bsum] = compareBound(bAttr, ba, bb);
+          addChange(sev, ctype, vname, frmA, frmB, bAttr, ba, bb, bsum);
+        }
+      }
+
+      const bla = fa.branching_logic.trim();
+      const blb = fb.branching_logic.trim();
+      const blDiffers = ignoreWsHtml ? (bla.replace(/\s+/g, " ") !== blb.replace(/\s+/g, " ")) : (bla !== blb);
+      if (blDiffers) {
+        addChange("high", "branching_logic_changed", vname, frmA, frmB, "branching_logic", bla, blb,
+          "Branching logic expression modified; affects field visibility and data completeness.");
+      }
+
+      const reqA = fa.required_field.trim().toLowerCase() === "y";
+      const reqB = fb.required_field.trim().toLowerCase() === "y";
+      if (reqA !== reqB) {
+        addChange("high", "required_changed", vname, frmA, frmB, "required_field",
+          reqA ? "y" : "", reqB ? "y" : "", "Required flag " + (reqB ? "enabled" : "removed") + ".");
+      }
+
+      if (!tagsEqual(fa.action_tags, fb.action_tags)) {
+        const allTags = Array.from(new Set(Object.keys(fa.action_tags).concat(Object.keys(fb.action_tags)))).sort(cmpCodePoints);
+        const notes = [];
+        for (const tn of allTags) {
+          if (!(tn in fa.action_tags)) notes.push("+" + tn + fb.action_tags[tn]);
+          else if (!(tn in fb.action_tags)) notes.push("-" + tn + fa.action_tags[tn]);
+          else if (fa.action_tags[tn] !== fb.action_tags[tn]) notes.push("~" + tn + ": " + fa.action_tags[tn] + " -> " + fb.action_tags[tn]);
+        }
+        addChange("high", "action_tags_changed", vname, frmA, frmB, "field_annotation",
+          fa.field_annotation.trim(), fb.field_annotation.trim(), "Action tag changes: " + notes.join("; "));
+      } else if (fa.annotation_note !== fb.annotation_note && !ignoreWsHtml) {
+        addChange("low", "annotation_note_changed", vname, frmA, frmB, "field_annotation",
+          fa.annotation_note, fb.annotation_note, "Non-@ action tag annotation comment modified.");
+      }
+
+      for (const mAttr of ["matrix_group_name", "matrix_ranking"]) {
+        const ma = fa[mAttr].trim();
+        const mb = fb[mAttr].trim();
+        if (ma !== mb) {
+          addChange("high", "matrix_changed", vname, frmA, frmB, mAttr, ma, mb,
+            "Matrix property '" + mAttr + "' changed from '" + (ma || "(none)") + "' to '" + (mb || "(none)") + "'.");
+        }
+      }
+
+      for (const tAttr of ["field_label", "section_header", "field_note"]) {
+        const taTxt = fa[tAttr].trim();
+        const tbTxt = fb[tAttr].trim();
+        const changedTxt = ignoreWsHtml ? (normalizeHtmlWs(taTxt) !== normalizeHtmlWs(tbTxt)) : (taTxt !== tbTxt);
+        if (changedTxt) {
+          addChange("low", "metadata_text_changed", vname, frmA, frmB, tAttr, taTxt, tbTxt,
+            "Updated " + tAttr.replace(/_/g, " ") + " text.");
+        }
+      }
+
+      for (const lAttr of ["question_number", "custom_alignment"]) {
+        const laVal = fa[lAttr].trim();
+        const lbVal = fb[lAttr].trim();
+        if (laVal !== lbVal) {
+          addChange("low", "metadata_layout_changed", vname, frmA, frmB, lAttr, laVal, lbVal,
+            "Updated layout setting '" + lAttr + "'.");
+        }
+      }
+
+      if (changes.length > beforeLen) modifiedVars.add(vname);
+    }
+
+    // 5. Same-form field reordering
+    if (!ignoreReorder) {
+      const sharedSet = new Set(commonVars);
+      for (const frm of schemaB.forms) {
+        if (!formsASet.has(frm)) continue;
+        const seqA = schemaA.fields
+          .filter((f) => f.form_name === frm && sharedSet.has(f.variable_field_name) && fieldsBMap[f.variable_field_name].form_name === frm)
+          .map((f) => f.variable_field_name);
+        const seqB = schemaB.fields
+          .filter((f) => f.form_name === frm && sharedSet.has(f.variable_field_name) && fieldsAMap[f.variable_field_name].form_name === frm)
+          .map((f) => f.variable_field_name);
+        const differs = seqA.length !== seqB.length || seqA.some((v, idx) => v !== seqB[idx]);
+        if (differs) {
+          const keep = lcsSet(seqA, seqB);
+          const posA = Object.create(null);
+          seqA.forEach((v, idx) => { posA[v] = idx + 1; });
+          const posB = Object.create(null);
+          seqB.forEach((v, idx) => { posB[v] = idx + 1; });
+          for (const vname of seqB) {
+            if (!keep.has(vname)) {
+              modifiedVars.add(vname);
+              addChange("low", "field_reordered", vname, frm, frm, "row_order",
+                "pos " + posA[vname], "pos " + posB[vname],
+                "Field reordered within form '" + frm + "' (relative position " + posA[vname] + " -> " + posB[vname] + ").");
+            }
+          }
+        }
+      }
+    }
+
+    // 6. Broken Cross-References
+    const brokenRefs = scanBrokenReferences(schemaA, schemaB);
+    for (const br of brokenRefs) {
+      const vname = br.source_variable;
+      if (vname in fieldsAMap) modifiedVars.add(vname);
+      const frmA = vname in fieldsAMap ? fieldsAMap[vname].form_name : "";
+      addChange("critical", "broken_reference", vname, frmA, br.source_form, br.source_attribute,
+        "", br.target_reference, br.reason, br.missing_choice_code, br.target_variable);
+    }
+
+    changes.sort((a, b) => (
+      (SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]) ||
+      cmpCodePoints(a.form_b || a.form_a, b.form_b || b.form_a) ||
+      cmpCodePoints(a.variable_name, b.variable_name) ||
+      cmpCodePoints(a.change_type, b.change_type) ||
+      cmpCodePoints(a.attribute, b.attribute) ||
+      cmpCodePoints(a.choice_code, b.choice_code) ||
+      cmpCodePoints(a.old_value, b.old_value) ||
+      cmpCodePoints(a.new_value, b.new_value)
+    ));
+
+    const allFormsOrdered = schemaB.forms.slice();
+    for (const frm of schemaA.forms) {
+      if (!formsBSet.has(frm)) allFormsOrdered.push(frm);
+    }
+
+    const formSummary = [];
+    let formsModifiedCount = 0;
+    for (const frm of allFormsOrdered) {
+      const faCnt = schemaA.fields.filter((f) => f.form_name === frm).length;
+      const fbCnt = schemaB.fields.filter((f) => f.form_name === frm).length;
+      const fAdded = addedFields.filter((f) => f.form_name === frm).length;
+      const fRemoved = removedFields.filter((f) => f.form_name === frm).length;
+      let fMod = 0;
+      for (const v of modifiedVars) {
+        if (fieldsBMap[v].form_name === frm || fieldsAMap[v].form_name === frm) fMod += 1;
+      }
+      const critCnt = changes.filter((c) => c.severity === "critical" && (c.form_b === frm || (!c.form_b && c.form_a === frm))).length;
+      const highCnt = changes.filter((c) => c.severity === "high" && (c.form_b === frm || (!c.form_b && c.form_a === frm))).length;
+      let fStatus = "unchanged";
+      if (!formsASet.has(frm)) fStatus = "added";
+      else if (!formsBSet.has(frm)) fStatus = "removed";
+      else if (fAdded || fRemoved || fMod || critCnt || highCnt) {
+        fStatus = "modified";
+        formsModifiedCount += 1;
+      }
+      formSummary.push({
+        form_name: frm,
+        status: fStatus,
+        fields_a: faCnt,
+        fields_b: fbCnt,
+        added: fAdded,
+        removed: fRemoved,
+        modified: fMod,
+        critical_count: critCnt,
+        high_count: highCnt,
+      });
+    }
+
+    const sevCounts = { critical: 0, high: 0, medium: 0, low: 0 };
+    for (const c of changes) sevCounts[c.severity] += 1;
+
+    const summary = {
+      critical: sevCounts.critical,
+      high: sevCounts.high,
+      medium: sevCounts.medium,
+      low: sevCounts.low,
+      total_changes: changes.length,
+      fields_added: addedVars.length,
+      fields_removed: removedVars.length,
+      fields_modified: modifiedVars.size,
+      fields_unchanged: commonVars.length - modifiedVars.size,
+      forms_added: formsAdded.length,
+      forms_removed: formsRemoved.length,
+      forms_modified: formsModifiedCount,
+      probable_rename_count: probableRenames.length,
+      broken_reference_count: brokenRefs.length,
+    };
+
+    const combinedWarnings = []
+      .concat((schemaA.warnings || []).map((w) => "[" + schemaA.label + "] " + w))
+      .concat((schemaB.warnings || []).map((w) => "[" + schemaB.label + "] " + w));
+
+    return {
+      meta: {
+        label_a: schemaA.label,
+        filename_a: schemaA.filename,
+        field_count_a: schemaA.field_count,
+        form_count_a: schemaA.form_count,
+        record_id_a: recA,
+        label_b: schemaB.label,
+        filename_b: schemaB.filename,
+        field_count_b: schemaB.field_count,
+        form_count_b: schemaB.form_count,
+        record_id_b: recB,
+        ignore_whitespace_html: ignoreWsHtml,
+        ignore_same_form_reorder: ignoreReorder,
+        schema_format: schemaB.schema_format,
+      },
+      summary,
+      form_summary: formSummary,
+      probable_renames: probableRenames,
+      broken_references: brokenRefs,
+      changes,
+      warnings: combinedWarnings,
+    };
+  }
+
+  function renderDiffCsv(diffResult) {
+    return root.RedcapEngine.serializeDelimited(DIFF_CSV_COLUMNS, diffResult.changes || [], ",", true);
+  }
+
+  function escHtml(v) {
+    return String(v === null || v === undefined ? "" : v)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#x27;");
+  }
+
+  function renderDiffHtml(diffResult, generatedAt) {
+    const meta = diffResult.meta;
+    const summary = diffResult.summary;
+    const renames = diffResult.probable_renames || [];
+    const broken = diffResult.broken_references || [];
+    const forms = diffResult.form_summary || [];
+    const changes = diffResult.changes || [];
+    const warnings = diffResult.warnings || [];
+    const ts = generatedAt || new Date().toISOString().slice(0, 16).replace("T", " ");
+
+    const renRows = renames.map((r) =>
+      "<tr><td class='mono'>" + escHtml(r.old_variable) + "</td>" +
+      "<td class='mono'>" + escHtml(r.new_variable) + "</td>" +
+      "<td>" + escHtml(r.form_a) + " &rarr; " + escHtml(r.form_b) + "</td>" +
+      "<td>" + escHtml(r.field_type_a) + " &rarr; " + escHtml(r.field_type_b) + "</td>" +
+      "<td><strong>" + Math.round(r.score * 100) + "%</strong></td>" +
+      "<td>" + escHtml((r.reasons || []).join(", ")) + "</td></tr>"
+    ).join("");
+
+    const brokenRows = broken.map((br) => {
+      const bcls = br.status === "newly_broken" ? "sev-critical" : "sev-high";
+      return "<tr><td class='mono'>" + escHtml(br.source_variable) + "</td>" +
+        "<td>" + escHtml(br.source_form) + "</td>" +
+        "<td class='mono'>" + escHtml(br.source_attribute) + "</td>" +
+        "<td class='mono'>" + escHtml(br.target_reference) + "</td>" +
+        "<td><span class='badge " + bcls + "'>" + escHtml(br.status) + "</span></td>" +
+        "<td>" + escHtml(br.reason) + "</td></tr>";
+    }).join("");
+
+    const formRows = forms.map((frm) =>
+      "<tr><td class='mono'>" + escHtml(frm.form_name) + "</td>" +
+      "<td><span class='badge st-" + escHtml(frm.status) + "'>" + escHtml(frm.status) + "</span></td>" +
+      "<td>" + frm.fields_a + " &rarr; " + frm.fields_b + "</td>" +
+      "<td>+" + frm.added + " / -" + frm.removed + " / ~" + frm.modified + "</td>" +
+      "<td>" + frm.critical_count + "</td>" +
+      "<td>" + frm.high_count + "</td></tr>"
+    ).join("");
+
+    const changeRows = changes.map((ch) => {
+      const sev = ch.severity;
+      const formTxt = ch.form_a === ch.form_b
+        ? escHtml(ch.form_b)
+        : (escHtml(ch.form_a || "-") + " &rarr; " + escHtml(ch.form_b || "-"));
+      let varCell = "<span class='mono'>" + escHtml(ch.variable_name || "(form)") + "</span>";
+      if (ch.related_variable) varCell += "<div class='sub'>related: <span class='mono'>" + escHtml(ch.related_variable) + "</span></div>";
+      if (ch.choice_code) varCell += "<div class='sub'>code: <span class='mono'>" + escHtml(ch.choice_code) + "</span></div>";
+      return "<tr data-sev='" + escHtml(sev) + "'>" +
+        "<td><span class='badge sev-" + escHtml(sev) + "'>" + escHtml(sev.toUpperCase()) + "</span></td>" +
+        "<td class='mono'>" + escHtml(ch.change_type) + "</td>" +
+        "<td>" + varCell + "</td>" +
+        "<td>" + formTxt + "</td>" +
+        "<td class='mono'>" + escHtml(ch.attribute) + "</td>" +
+        "<td class='val-cell'>" + escHtml(ch.old_value) + "</td>" +
+        "<td class='val-cell'>" + escHtml(ch.new_value) + "</td>" +
+        "<td>" + escHtml(ch.impact_summary) + "</td></tr>";
+    }).join("");
+
+    const renamesSec = renames.length
+      ? "<section class='card'><h2>Probable Renamed Fields (" + renames.length + ")</h2><table><thead><tr><th>Old Variable</th><th>New Variable</th><th>Form</th><th>Type</th><th>Match</th><th>Evidence</th></tr></thead><tbody>" + renRows + "</tbody></table></section>"
+      : "";
+    const brokenSec = broken.length
+      ? "<section class='card'><h2>Broken Cross-References in Target (" + broken.length + ")</h2><table><thead><tr><th>Source Field</th><th>Form</th><th>Where</th><th>Reference</th><th>Status</th><th>Details</th></tr></thead><tbody>" + brokenRows + "</tbody></table></section>"
+      : "";
+    const warnSec = warnings.length
+      ? "<section class='card warn-box'><h2>Parser Warnings</h2><ul>" + warnings.map((w) => "<li>" + escHtml(w) + "</li>").join("") + "</ul></section>"
+      : "";
+    const noChangesRow = "<tr><td colspan='8' class='empty'>No schema differences detected under the active comparison options.</td></tr>";
+
+    return [
+      "<!DOCTYPE html><html lang='en'><head><meta charset='UTF-8'>",
+      "<meta name='viewport' content='width=device-width, initial-scale=1.0'>",
+      "<title>REDCap Data Dictionary Diff Report: " + escHtml(meta.label_a) + " vs " + escHtml(meta.label_b) + "</title>",
+      "<style>",
+      ":root{--bg:#f8fafc;--card:#fff;--border:#d8e1ec;--text:#0f172a;--muted:#475569;--mono:ui-monospace,Menlo,Consolas,monospace;}",
+      "*{box-sizing:border-box;}body{margin:0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;background:var(--bg);color:var(--text);font-size:13.5px;line-height:1.45;}",
+      ".wrap{max-width:1280px;margin:0 auto;padding:20px;}.card{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:16px 18px;margin-bottom:16px;}",
+      "h1{margin:0 0 4px;font-size:20px;}h2{margin:0 0 10px;font-size:15.5px;}.meta{color:var(--muted);font-size:12.5px;}",
+      ".note{background:#fffbeb;border:1px solid #fde68a;color:#92400e;padding:10px 12px;border-radius:8px;font-size:12.5px;margin-top:10px;}",
+      ".warn-box{background:#fef2f2;border-color:#fecaca;color:#991b1b;}.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin:12px 0 4px;}",
+      ".kpi{border:1px solid var(--border);border-radius:8px;padding:10px 12px;background:#fff;}.kpi-lbl{font-size:11px;text-transform:uppercase;color:var(--muted);font-weight:700;}.kpi-val{font-size:22px;font-weight:700;margin-top:2px;}",
+      ".badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;text-transform:uppercase;}",
+      ".sev-critical{background:#fef2f2;color:#b91c1c;border:1px solid #fecaca;}.sev-high{background:#fff7ed;color:#c2410c;border:1px solid #fed7aa;}.sev-medium{background:#eff6ff;color:#1d4ed8;border:1px solid #bfdbfe;}.sev-low{background:#f1f5f9;color:#475569;border:1px solid #cbd5e1;}",
+      ".st-added{background:#ecfdf5;color:#0f766e;}.st-removed{background:#fef2f2;color:#b91c1c;}.st-modified{background:#fff7ed;color:#c2410c;}.st-unchanged{background:#f1f5f9;color:#475569;}",
+      ".toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px;}.pill{border:1px solid var(--border);background:#fff;padding:5px 11px;border-radius:999px;cursor:pointer;font-size:12px;font-weight:600;}",
+      ".pill.active{background:#1d4ed8;color:#fff;border-color:#1d4ed8;}input[type='text']{padding:6px 10px;border:1px solid var(--border);border-radius:7px;min-width:240px;flex:1;}",
+      ".btn{border:1px solid var(--border);background:#fff;padding:6px 11px;border-radius:7px;cursor:pointer;font-weight:600;font-size:12.5px;}",
+      "table{width:100%;border-collapse:collapse;font-size:12.5px;}th,td{border-bottom:1px solid var(--border);padding:7px 8px;text-align:left;vertical-align:top;}th{background:#f1f5f9;font-size:11.5px;text-transform:uppercase;color:var(--muted);}",
+      ".mono{font-family:var(--mono);font-size:12px;}.val-cell{max-width:220px;word-break:break-word;white-space:pre-wrap;font-family:var(--mono);font-size:11.5px;}.sub{font-size:11px;color:var(--muted);margin-top:2px;}.empty{text-align:center;padding:18px;color:var(--muted);}.hidden{display:none;}",
+      "@media print{body{background:#fff;}.toolbar,.no-print{display:none !important;}.card{break-inside:avoid-page;box-shadow:none;}}",
+      "</style></head><body><div class='wrap'><section class='card'>",
+      "<div style='display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;'><div><h1>REDCap Data Dictionary Audit Report</h1>",
+      "<div class='meta'><strong>Baseline (A):</strong> " + escHtml(meta.label_a) + " (" + escHtml(meta.filename_a) + ", " + meta.field_count_a + " fields, " + meta.form_count_a + " forms, ID: <span class='mono'>" + escHtml(meta.record_id_a) + "</span>)<br>",
+      "<strong>Target (B):</strong> " + escHtml(meta.label_b) + " (" + escHtml(meta.filename_b) + ", " + meta.field_count_b + " fields, " + meta.form_count_b + " forms, ID: <span class='mono'>" + escHtml(meta.record_id_b) + "</span>)<br>",
+      "<strong>Generated:</strong> " + escHtml(ts) + " (100% offline local audit)</div></div>",
+      "<button class='btn no-print' type='button' onclick='window.print()'>Print / Save PDF</button></div>",
+      "<div class='note'><strong>Cross-Database Scope Notice:</strong> A standard 18-column REDCap Data Dictionary CSV compares fields, forms, choices, validations, branching logic, calculations, PHI flags, matrices, and action tags. Project-level longitudinal <em>Arms &amp; Events</em>, <em>Instrument-Event Designations</em>, <em>Repeating Instrument Settings</em>, and <em>Missing Data Codes</em> live outside the CSV (in REDCap Project Setup / CDISC ODM Metadata XML).</div>",
+      "<div class='kpis'>",
+      "<div class='kpi'><div class='kpi-lbl'>Critical</div><div class='kpi-val' style='color:#b91c1c;'>" + summary.critical + "</div></div>",
+      "<div class='kpi'><div class='kpi-lbl'>High</div><div class='kpi-val' style='color:#c2410c;'>" + summary.high + "</div></div>",
+      "<div class='kpi'><div class='kpi-lbl'>Medium</div><div class='kpi-val' style='color:#1d4ed8;'>" + summary.medium + "</div></div>",
+      "<div class='kpi'><div class='kpi-lbl'>Low</div><div class='kpi-val' style='color:#475569;'>" + summary.low + "</div></div>",
+      "<div class='kpi'><div class='kpi-lbl'>Fields + / - / ~</div><div class='kpi-val'>+" + summary.fields_added + " / -" + summary.fields_removed + " / ~" + summary.fields_modified + "</div></div>",
+      "<div class='kpi'><div class='kpi-lbl'>Probable Renames</div><div class='kpi-val'>" + summary.probable_rename_count + "</div></div>",
+      "<div class='kpi'><div class='kpi-lbl'>Broken Refs</div><div class='kpi-val'>" + summary.broken_reference_count + "</div></div>",
+      "</div></section>",
+      warnSec, renamesSec, brokenSec,
+      "<section class='card'><h2>Form Summary (" + forms.length + ")</h2><table><thead><tr><th>Form Name</th><th>Status</th><th>Fields (A &rarr; B)</th><th>+ / - / ~</th><th>Critical</th><th>High</th></tr></thead><tbody>" + formRows + "</tbody></table></section>",
+      "<section class='card'><h2>Field-by-Field Changes (" + summary.total_changes + ")</h2>",
+      "<div class='toolbar no-print'><button class='pill active' data-filter='all' type='button'>All (" + summary.total_changes + ")</button>",
+      "<button class='pill' data-filter='critical' type='button'>Critical (" + summary.critical + ")</button>",
+      "<button class='pill' data-filter='high' type='button'>High (" + summary.high + ")</button>",
+      "<button class='pill' data-filter='medium' type='button'>Medium (" + summary.medium + ")</button>",
+      "<button class='pill' data-filter='low' type='button'>Low (" + summary.low + ")</button>",
+      "<input id='rpt-search' type='text' placeholder='Filter by variable, form, attribute, or impact...'></div>",
+      "<table><thead><tr><th>Severity</th><th>Change Type</th><th>Variable</th><th>Form</th><th>Attribute</th><th>Baseline (A)</th><th>Target (B)</th><th>Impact Summary</th></tr></thead>",
+      "<tbody id='rpt-tbody'>" + (changeRows || noChangesRow) + "</tbody></table></section></div>",
+      "<script>(function(){var activeSev='all';var pills=document.querySelectorAll('.pill[data-filter]');var searchEl=document.getElementById('rpt-search');var rows=document.querySelectorAll('#rpt-tbody tr[data-sev]');",
+      "function apply(){var q=(searchEl?searchEl.value:'').trim().toLowerCase();for(var i=0;i<rows.length;i++){var r=rows[i];var okSev=activeSev==='all'||r.getAttribute('data-sev')===activeSev;var okQ=!q||r.textContent.toLowerCase().indexOf(q)!==-1;r.classList.toggle('hidden',!(okSev&&okQ));}}",
+      "for(var i=0;i<pills.length;i++){pills[i].addEventListener('click',function(){for(var j=0;j<pills.length;j++)pills[j].classList.remove('active');this.classList.add('active');activeSev=this.getAttribute('data-filter');apply();});}",
+      "if(searchEl)searchEl.addEventListener('input',apply);})();<\/script></body></html>",
+    ].join("\n");
+  }
+
+  root.RedcapDictDiff = {
+    parseDictionaryText,
+    diffDictionaries,
+    renderDiffCsv,
+    renderDiffHtml,
+  };
+})(typeof globalThis !== "undefined" ? globalThis : window);
+// REDCAP_DICT_DIFF_ENGINE_END
+</script>
+
 <script id="redcap-server-boot">
 window.__REDCAP_SERVER__ = null;
 </script>
@@ -1557,6 +3120,8 @@ window.__REDCAP_SERVER__ = null;
       el("btn-shutdown").classList.remove("hidden");
       el("python-path-box").classList.remove("hidden");
       el("python-output-path-wrap").classList.remove("hidden");
+      el("dict-python-path-a").classList.remove("hidden");
+      el("dict-python-path-b").classList.remove("hidden");
       if (ServerBoot.preloaded) {
         applyInspectPayload(ServerBoot.preloaded);
         showStatus("Preloaded file from launch_gui.bat: " + ServerBoot.preloaded.filename, "ok");
@@ -2255,6 +3820,354 @@ window.__REDCAP_SERVER__ = null;
     ].join("\r\n") + "\r\n";
     const sampleFile = new File([sampleCsv], "sample_redcap_export.csv", { type: "text/csv" });
     handleFileObject(sampleFile);
+  });
+
+  // Top-level Workspace Tabs & Cross-Database Data Dictionary Diff UI
+  const diffState = {
+    a: { fileKey: null, inputPath: null, filename: null, schema: null },
+    b: { fileKey: null, inputPath: null, filename: null, schema: null },
+    result: null,
+    sevFilter: "all",
+    formFilter: "",
+    typeFilter: "",
+    searchText: "",
+  };
+
+  function switchWorkspaceTab(tabName) {
+    const isDiff = tabName === "diff";
+    el("tab-btn-converter").classList.toggle("active", !isDiff);
+    el("tab-btn-converter").setAttribute("aria-selected", isDiff ? "false" : "true");
+    el("tab-btn-dict-diff").classList.toggle("active", isDiff);
+    el("tab-btn-dict-diff").setAttribute("aria-selected", isDiff ? "true" : "false");
+    el("panel-converter").classList.toggle("hidden", isDiff);
+    el("panel-dict-diff").classList.toggle("hidden", !isDiff);
+    el("btn-load-profile").classList.toggle("hidden", isDiff);
+    el("btn-save-profile-top").classList.toggle("hidden", isDiff);
+  }
+
+  el("tab-btn-converter").addEventListener("click", () => switchWorkspaceTab("converter"));
+  el("tab-btn-dict-diff").addEventListener("click", () => switchWorkspaceTab("diff"));
+
+  function updateDictReadyState() {
+    const readyA = state.mode === "python"
+      ? Boolean(diffState.a.fileKey || diffState.a.inputPath)
+      : Boolean(diffState.a.schema);
+    const readyB = state.mode === "python"
+      ? Boolean(diffState.b.fileKey || diffState.b.inputPath)
+      : Boolean(diffState.b.schema);
+    el("btn-run-dict-diff").disabled = !(readyA && readyB);
+  }
+
+  async function loadDictFile(side, file) {
+    if (!file) return;
+    hideStatus();
+    try {
+      const buf = await file.arrayBuffer();
+      const text = window.RedcapEngine.decodeBytes(buf);
+      const labelInput = el("dict-label-" + side);
+      if (!labelInput.value.trim()) {
+        labelInput.value = file.name.replace(/\.[^.]+$/, "");
+      }
+      if (state.mode === "python") {
+        const res = await fetch("/api/dict/upload", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/octet-stream",
+            "X-Redcap-Token": state.token || "",
+            "X-Filename": encodeURIComponent(file.name),
+          },
+          body: buf,
+        });
+        const data = await res.json();
+        if (!res.ok || data.error) throw new Error(data.error || "Upload failed");
+        diffState[side] = { fileKey: data.file_key, inputPath: null, filename: data.filename, schema: null };
+        el("dict-meta-" + side).textContent = data.filename + " (" + data.field_count + " fields, " + data.form_count + " forms)";
+      } else {
+        const schema = window.RedcapDictDiff.parseDictionaryText(text, labelInput.value.trim() || file.name, file.name);
+        diffState[side] = { fileKey: null, inputPath: null, filename: file.name, schema };
+        el("dict-meta-" + side).textContent = file.name + " (" + schema.field_count + " fields, " + schema.form_count + " forms)";
+      }
+      updateDictReadyState();
+      showStatus("Loaded Dictionary " + side.toUpperCase() + ": " + file.name, "ok");
+    } catch (err) {
+      showStatus("Failed to load Dictionary " + side.toUpperCase() + ": " + err.message, "err");
+    }
+  }
+
+  function wireDictDropzone(side) {
+    const drop = el("dict-drop-" + side);
+    const fileIn = el("dict-file-" + side);
+    drop.addEventListener("click", () => fileIn.click());
+    drop.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fileIn.click(); }
+    });
+    drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("dragover"); });
+    drop.addEventListener("dragleave", () => drop.classList.remove("dragover"));
+    drop.addEventListener("drop", (e) => {
+      e.preventDefault();
+      drop.classList.remove("dragover");
+      if (e.dataTransfer.files && e.dataTransfer.files[0]) loadDictFile(side, e.dataTransfer.files[0]);
+    });
+    fileIn.addEventListener("change", () => {
+      if (fileIn.files && fileIn.files[0]) loadDictFile(side, fileIn.files[0]);
+      fileIn.value = "";
+    });
+    el("btn-dict-path-" + side).addEventListener("click", () => {
+      const p = el("dict-path-input-" + side).value.trim().replace(/^"|"$/g, "");
+      if (!p) return;
+      const base = p.split(/[\\/]/).pop() || ("dict_" + side + ".csv");
+      diffState[side] = { fileKey: null, inputPath: p, filename: base, schema: null };
+      if (!el("dict-label-" + side).value.trim()) {
+        el("dict-label-" + side).value = base.replace(/\.[^.]+$/, "");
+      }
+      el("dict-meta-" + side).textContent = base + " (local path)";
+      updateDictReadyState();
+    });
+  }
+
+  wireDictDropzone("a");
+  wireDictDropzone("b");
+
+  function renderDiffResults(res) {
+    diffState.result = res;
+    const s = res.summary;
+    el("diff-kpi-critical").textContent = String(s.critical);
+    el("diff-kpi-high").textContent = String(s.high);
+    el("diff-kpi-medium").textContent = String(s.medium);
+    el("diff-kpi-low").textContent = String(s.low);
+    el("diff-kpi-renames").textContent = String(s.probable_rename_count);
+    el("diff-kpi-broken").textContent = String(s.broken_reference_count);
+
+    const warnBox = el("diff-warnings-box");
+    if (res.warnings && res.warnings.length > 0) {
+      warnBox.textContent = "Parser warnings: " + res.warnings.join(" | ");
+      warnBox.classList.remove("hidden");
+    } else {
+      warnBox.classList.add("hidden");
+    }
+
+    const renBox = el("diff-renames-box");
+    const renBody = el("diff-renames-tbody");
+    if (res.probable_renames && res.probable_renames.length > 0) {
+      renBody.innerHTML = res.probable_renames.map((r) =>
+        "<tr><td class='mono'>" + escapeHtml(r.old_variable) + "</td>" +
+        "<td class='mono'>" + escapeHtml(r.new_variable) + "</td>" +
+        "<td>" + escapeHtml(r.form_a) + " &rarr; " + escapeHtml(r.form_b) + "</td>" +
+        "<td>" + escapeHtml(r.field_type_a) + " &rarr; " + escapeHtml(r.field_type_b) + "</td>" +
+        "<td><strong>" + Math.round(r.score * 100) + "%</strong></td>" +
+        "<td>" + escapeHtml((r.reasons || []).join(", ")) + "</td></tr>"
+      ).join("");
+      renBox.classList.remove("hidden");
+    } else {
+      renBox.classList.add("hidden");
+    }
+
+    const brokenBox = el("diff-broken-box");
+    const brokenBody = el("diff-broken-tbody");
+    if (res.broken_references && res.broken_references.length > 0) {
+      brokenBody.innerHTML = res.broken_references.map((br) => {
+        const cls = br.status === "newly_broken" ? "sev-critical" : "sev-high";
+        return "<tr><td class='mono'>" + escapeHtml(br.source_variable) + "</td>" +
+          "<td>" + escapeHtml(br.source_form) + "</td>" +
+          "<td class='mono'>" + escapeHtml(br.source_attribute) + "</td>" +
+          "<td class='mono'>" + escapeHtml(br.target_reference) + "</td>" +
+          "<td><span class='sev-badge " + cls + "'>" + escapeHtml(br.status) + "</span></td>" +
+          "<td>" + escapeHtml(br.reason) + "</td></tr>";
+      }).join("");
+      brokenBox.classList.remove("hidden");
+    } else {
+      brokenBox.classList.add("hidden");
+    }
+
+    const formsSet = new Set();
+    const typesSet = new Set();
+    for (const c of res.changes) {
+      if (c.form_a) formsSet.add(c.form_a);
+      if (c.form_b) formsSet.add(c.form_b);
+      if (c.change_type) typesSet.add(c.change_type);
+    }
+    const fSel = el("diff-form-filter");
+    fSel.innerHTML = '<option value="">All forms</option>';
+    for (const frm of Array.from(formsSet).sort()) {
+      const o = document.createElement("option");
+      o.value = frm;
+      o.textContent = frm;
+      fSel.appendChild(o);
+    }
+    const tSel = el("diff-type-filter");
+    tSel.innerHTML = '<option value="">All change types</option>';
+    for (const ct of Array.from(typesSet).sort()) {
+      const o = document.createElement("option");
+      o.value = ct;
+      o.textContent = ct;
+      tSel.appendChild(o);
+    }
+    diffState.formFilter = "";
+    diffState.typeFilter = "";
+    renderFilteredDiffRows();
+    el("dict-diff-results").classList.remove("hidden");
+  }
+
+  function renderFilteredDiffRows() {
+    const res = diffState.result;
+    const tbody = el("diff-changes-tbody");
+    if (!res) return;
+    const q = diffState.searchText.trim().toLowerCase();
+    const visible = res.changes.filter((c) => {
+      if (diffState.sevFilter !== "all" && c.severity !== diffState.sevFilter) return false;
+      if (diffState.formFilter && c.form_a !== diffState.formFilter && c.form_b !== diffState.formFilter) return false;
+      if (diffState.typeFilter && c.change_type !== diffState.typeFilter) return false;
+      if (q) {
+        const hay = [c.variable_name, c.form_a, c.form_b, c.change_type, c.attribute, c.old_value, c.new_value, c.choice_code, c.related_variable, c.impact_summary]
+          .join(" ").toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    el("diff-showing-count").textContent = visible.length + " / " + res.changes.length + " changes";
+    if (visible.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="8" class="muted" style="text-align:center;padding:22px;">No changes match the current filters.</td></tr>';
+      return;
+    }
+    tbody.innerHTML = visible.map((c) => {
+      const formTxt = c.form_a === c.form_b
+        ? escapeHtml(c.form_b)
+        : (escapeHtml(c.form_a || "-") + " &rarr; " + escapeHtml(c.form_b || "-"));
+      let varCell = '<span class="mono" style="font-weight:600;">' + escapeHtml(c.variable_name || "(form)") + "</span>";
+      if (c.related_variable) varCell += '<div class="muted" style="font-size:11px;">related: <span class="mono">' + escapeHtml(c.related_variable) + "</span></div>";
+      if (c.choice_code) varCell += '<div class="muted" style="font-size:11px;">code: <span class="mono">' + escapeHtml(c.choice_code) + "</span></div>";
+      return "<tr>" +
+        '<td><span class="sev-badge sev-' + escapeHtml(c.severity) + '">' + escapeHtml(c.severity) + "</span></td>" +
+        '<td class="mono">' + escapeHtml(c.change_type) + "</td>" +
+        "<td>" + varCell + "</td>" +
+        "<td>" + formTxt + "</td>" +
+        '<td class="mono">' + escapeHtml(c.attribute) + "</td>" +
+        '<td class="diff-val">' + escapeHtml(c.old_value) + "</td>" +
+        '<td class="diff-val">' + escapeHtml(c.new_value) + "</td>" +
+        "<td>" + escapeHtml(c.impact_summary) + "</td></tr>";
+    }).join("");
+  }
+
+  async function runDictDiff() {
+    hideStatus();
+    try {
+      const labelA = el("dict-label-a").value.trim() || diffState.a.filename || "Baseline (A)";
+      const labelB = el("dict-label-b").value.trim() || diffState.b.filename || "Target (B)";
+      const ignoreWs = el("chk-diff-ignore-html").checked;
+      const ignoreReorder = el("chk-diff-ignore-reorder").checked;
+
+      let res;
+      if (state.mode === "python") {
+        res = await apiJson("/api/dict/diff", {
+          file_key_a: diffState.a.fileKey,
+          input_path_a: diffState.a.inputPath,
+          file_key_b: diffState.b.fileKey,
+          input_path_b: diffState.b.inputPath,
+          label_a: labelA,
+          label_b: labelB,
+          ignore_whitespace_html: ignoreWs,
+          ignore_same_form_reorder: ignoreReorder,
+        });
+      } else {
+        const sA = Object.assign({}, diffState.a.schema, { label: labelA });
+        const sB = Object.assign({}, diffState.b.schema, { label: labelB });
+        res = window.RedcapDictDiff.diffDictionaries(sA, sB, {
+          ignore_whitespace_html: ignoreWs,
+          ignore_same_form_reorder: ignoreReorder,
+        });
+      }
+      renderDiffResults(res);
+      showStatus(
+        "Comparison complete: " + res.summary.total_changes + " total changes (" +
+        res.summary.critical + " critical, " + res.summary.high + " high).",
+        res.summary.critical > 0 ? "warn" : "ok"
+      );
+    } catch (err) {
+      showStatus("Dictionary diff failed: " + err.message, "err");
+    }
+  }
+
+  async function downloadDictReport(fmt) {
+    if (!diffState.result) return;
+    hideStatus();
+    try {
+      if (state.mode === "python") {
+        const labelA = el("dict-label-a").value.trim() || diffState.a.filename || "Baseline (A)";
+        const labelB = el("dict-label-b").value.trim() || diffState.b.filename || "Target (B)";
+        const data = await apiJson("/api/dict/report", {
+          file_key_a: diffState.a.fileKey,
+          input_path_a: diffState.a.inputPath,
+          file_key_b: diffState.b.fileKey,
+          input_path_b: diffState.b.inputPath,
+          label_a: labelA,
+          label_b: labelB,
+          ignore_whitespace_html: el("chk-diff-ignore-html").checked,
+          ignore_same_form_reorder: el("chk-diff-ignore-reorder").checked,
+          format: fmt,
+        });
+        const dlUrl = "/api/download/" + encodeURIComponent(data.download_id) + "?token=" + encodeURIComponent(state.token);
+        const a = document.createElement("a");
+        a.href = dlUrl;
+        a.download = data.download_filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      } else {
+        if (fmt === "html") {
+          const htmlDoc = window.RedcapDictDiff.renderDiffHtml(diffState.result);
+          triggerBlobDownload(htmlDoc, "redcap_dictionary_diff_report.html", "text/html;charset=utf-8");
+        } else {
+          const csvDoc = window.RedcapDictDiff.renderDiffCsv(diffState.result);
+          triggerBlobDownload(csvDoc, "redcap_dictionary_diff.csv", "text/csv;charset=utf-8");
+        }
+      }
+    } catch (err) {
+      showStatus("Report generation failed: " + err.message, "err");
+    }
+  }
+
+  el("btn-run-dict-diff").addEventListener("click", runDictDiff);
+  el("btn-download-diff-html").addEventListener("click", () => downloadDictReport("html"));
+  el("btn-download-diff-csv").addEventListener("click", () => downloadDictReport("csv"));
+  el("diff-search").addEventListener("input", (e) => { diffState.searchText = e.target.value; renderFilteredDiffRows(); });
+  el("diff-form-filter").addEventListener("change", (e) => { diffState.formFilter = e.target.value; renderFilteredDiffRows(); });
+  el("diff-type-filter").addEventListener("change", (e) => { diffState.typeFilter = e.target.value; renderFilteredDiffRows(); });
+  el("diff-sev-pills").addEventListener("click", (e) => {
+    const btn = e.target.closest(".pill");
+    if (!btn) return;
+    el("diff-sev-pills").querySelectorAll(".pill").forEach((p) => p.classList.remove("active"));
+    btn.classList.add("active");
+    diffState.sevFilter = btn.dataset.sev;
+    renderFilteredDiffRows();
+  });
+
+  el("btn-load-sample-dicts").addEventListener("click", async () => {
+    const sampleA = [
+      '"Variable / Field Name","Form Name","Section Header","Field Type","Field Label","Choices, Calculations, OR Slider Labels","Field Note","Text Validation Type OR Show Slider Number","Text Validation Min","Text Validation Max","Identifier?","Branching Logic (Show field only if...)","Required Field?","Custom Alignment","Question Number","Matrix Group Name","Matrix Ranking?","Field Annotation"',
+      'study_id,demographics,,text,"Study ID",,,,,y,,y,,,,,,',
+      'dob,demographics,,text,"Date of Birth",,,date_mdy,1900-01-01,2026-12-31,y,,,,,,,,',
+      'sex,demographics,,radio,"Biological Sex","1, Female | 2, Male",,,,,,,,,,,',
+      'bp_sys,vitals,,text,"Systolic Blood Pressure (mmHg)",,,integer,50,250,,,,,,,,@READONLY',
+      'symp,vitals,,checkbox,"Symptoms Present","1, Fever | 2, Cough | 3, Fatigue",,,,,,,,,,,',
+      'symp_other_spec,vitals,,text,"Specify other symptom",,,,,,,[symp(2)] = \'1\',,,,,,',
+      'legacy_score,vitals,,text,"Legacy Risk Score",,,,,,,,,,,,,',
+    ].join("\r\n") + "\r\n";
+
+    const sampleB = [
+      'field_name,form_name,section_header,field_type,field_label,select_choices_or_calculations,field_note,text_validation_type_or_show_slider_number,text_validation_min,text_validation_max,identifier,branching_logic,required_field,custom_alignment,question_number,matrix_group_name,matrix_ranking,field_annotation',
+      'study_id,demographics,,text,"Study ID",,,,,,,,y,,,,,',
+      'dob,demographics,,text,"Date of Birth",,,date_dmy,1920-01-01,2026-12-31,y,,,,,,,,',
+      'sex,demographics,,dropdown,"Biological Sex","1, Male | 2, Female | 3, Other",,,,,,,,,,,',
+      'systolic_bp,vitals,,text,"Systolic Blood Pressure (mmHg)",,,integer,60,240,,,,,,,,"@READONLY @HIDDEN"',
+      'symp,baseline_exam,,checkbox,"Symptoms Present","1, Fever | 3, Fatigue | 4, Dyspnea",,,,,,,,,,,',
+      'symp_other_spec,baseline_exam,,text,"Specify other symptom",,,,,,,[symp(2)] = \'1\' and [legacy_score] > 0,,,,,,',
+    ].join("\r\n") + "\r\n";
+
+    el("dict-label-a").value = "Hospital A (UI Export)";
+    el("dict-label-b").value = "Hospital B (API Export)";
+    await loadDictFile("a", new File([sampleA], "hospital_a_dict.csv", { type: "text/csv" }));
+    await loadDictFile("b", new File([sampleB], "hospital_b_dict.csv", { type: "text/csv" }));
+    await runDictDiff();
   });
 
   initEnvironmentUi();
