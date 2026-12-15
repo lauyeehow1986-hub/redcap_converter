@@ -238,6 +238,11 @@ def test_converter_and_mcp() -> None:
             "convert_redcap_to_singleline",
             "manage_conversion_profile",
             "diff_redcap_dictionaries",
+            "generate_migration_crosswalk",
+            "apply_migration_crosswalk",
+            "validate_redcap_data",
+            "diff_multisite_dictionaries",
+            "unpivot_singleline_to_redcap",
         }
         inspect_payload = json.loads(responses[2]["result"]["content"][0]["text"])
         assert inspect_payload["unique_records"] == 2

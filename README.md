@@ -24,9 +24,12 @@ Flatten any multi-line REDCap CSV/TSV export (classic or longitudinal, raw or la
 - Search by field name or `*` wildcard, filter by field type (`STATIC`, `REP-INST`, `REP-EVT`, `LONG`), instrument, or event
 - Shift+Click range selection, one-click `prefix___*` checkbox group buttons, and per-field or bulk collapse mode overrides
 - **Output Column Grouping:** Group wide columns **By Field** (`field__ev1, field__ev2, ...`) or **By REDCap Event / Instance** (`--column-order event`: all Event 1 fields first, then Event 2 on a single row)
-- Live 5 / 10 / 20-record single-line preview table and row-integrity verification (`output_rows == unique_records_total`)
+- **Live Preview, Integrity Verification & Multi-Format Export:** Live 5 / 10 / 20-record preview table, row-integrity verification (`output_rows == unique_records_total`), and export to **CSV** (UTF-8 BOM), **TSV**, or multi-sheet **Excel (`.xlsx`)** workbooks
+- **Dictionary-Assisted Single-Line Converter & PHI Stripping:** Optionally attach a Data Dictionary (CSV/TSV or ODM XML) in Step 1 to flag `Identifier? = y` PHI fields (`Exclude PHI` one-click uncheck or export-time stripping), decode coded `radio`/`dropdown`/`yesno`/`truefalse` values to labels, and append choice labels to `var___code` checkbox headers
+- **Reverse Wide-to-Long Unpivot:** Toggle `Unpivot Wide -> Long` inside the Converter tab (or pass `--unpivot` on the CLI) to reconstruct standard REDCap `redcap_event_name` / `redcap_repeat_instrument` / `redcap_repeat_instance` multi-line rows from `field__slot` columns
+- **Cross-Database Data Dictionary Diff, Migration & Multi-Site Matrix:** Compare any two REDCap Data Dictionary CSV/TSVs **or Metadata-Only XML (CDISC ODM 1.3.1)** snapshots across servers (`csv_vs_csv`, `xml_vs_xml`, `csv_vs_xml`). Audits fields, matrix sibling consistency, Arms, Events, Event-Form designations, Repeating Instruments/Events, Surveys, Missing Data Codes, **Alerts**, **Data Quality Rules**, **Reports**, and **MLM Languages**. Generate a **Cross-Database Migration Plan** (`redcap_migrate.py`: crosswalk CSV + standalone Python migration script + direct CSV remapping), or switch to **Multi-Site Matrix (1 vs N)** to benchmark protocol concordance across multiple sites
+- **Pre-Flight Data Validator Tab:** Validate any REDCap data CSV/TSV against a target Data Dictionary CSV or ODM XML before database import (choice codes, checkbox `0`/`1`, calendar dates/times, numeric/date min-max bounds, email format, required vs. conditional fields, PHI identifier exposure, and XML event-form / repeating topology), exporting standalone HTML, CSV, and `.xlsx` reports
 - Save/load `.profile.json` configurations interoperable with the CLI and Antigravity MCP server
-- **Cross-Database Data Dictionary Diff Tab:** Compare any two REDCap Data Dictionary CSV/TSVs **or Metadata-Only XML (CDISC ODM 1.3.1)** snapshots across different servers or REDCap versions (`csv_vs_csv`, `xml_vs_xml`, or `csv_vs_xml`). Supports UI 18-column CSV, API `exportMetadata` snake_case CSV, and CDISC ODM XML with `xmlns:redcap` extensions (additionally auditing Arms, Events, Event-Form designations, Repeating Instruments/Events, Surveys, and Missing Data Codes). Classifies changes into 4 severity tiers (`critical`, `high`, `medium`, `low`), detects choice recoding, probable renamed fields, and broken branching/calculation/piping/checkbox references, and exports standalone HTML & CSV Audit Reports (`Try Sample CSVs` & `Try Sample XMLs` included).
 
 ### 2. Interactive Command Prompt & CLI
 - Double-click `run_converter.bat` or drag any REDCap CSV onto `run_converter.bat` to open the interactive CMD field picker (`1-4, 7:join, 9:wide`).
@@ -35,12 +38,16 @@ Flatten any multi-line REDCap CSV/TSV export (classic or longitudinal, raw or la
   run_converter.bat export.csv --profile study.profile.json
   run_converter.bat export.csv -f "age,med_name:join,med_dose_mg:sum,symp___*" -o out_singleline.csv
   run_converter.bat export.csv -m wide --column-order event -o out_by_event.csv
+  run_converter.bat export.csv --dictionary dict.csv --decode-labels --label-checkbox-headers --exclude-phi -o out_deid.csv
+  run_converter.bat wide_singleline.csv --unpivot -o reconstructed_long.csv
   python redcap_dict_diff.py dict_a.csv dict_b.csv --label-a "DB A" --label-b "DB B" --html-out report.html --csv-out diff.csv
+  python redcap_migrate.py dict_a.csv dict_b.csv --crosswalk-out cw.csv --script-out migrate.py --data-in data_a.csv --data-out data_b.csv
+  python redcap_validate.py data.csv dict_b.xml --html-out val.html --csv-out val.csv
   ```
 
 ### 3. Antigravity IDE Skill & MCP Server
 - Register `start_mcp.bat` using `mcp_config.snippet.json` in `%USERPROFILE%\.gemini\config\mcp_config.json`.
-- Exposes 5 zero-dependency stdio JSON-RPC 2.0 MCP tools: `inspect_redcap_csv`, `preview_singleline`, `convert_redcap_to_singleline`, `manage_conversion_profile`, and `diff_redcap_dictionaries`.
+- Exposes **10** zero-dependency stdio JSON-RPC 2.0 MCP tools: `inspect_redcap_csv`, `preview_singleline`, `convert_redcap_to_singleline`, `manage_conversion_profile`, `diff_redcap_dictionaries`, `generate_migration_crosswalk`, `apply_migration_crosswalk`, `validate_redcap_data`, `diff_multisite_dictionaries`, and `unpivot_singleline_to_redcap`.
 - See `SKILL.md` and `ANTIGRAVITY_NEON_PROMPT.md` for workflow setup.
 
 ---
@@ -71,6 +78,8 @@ Run the included end-to-end tests (Python 3 stdlib + Node.js required for JS par
 
 ```cmd
 python test_redcap_flatten.py
-python test_gui_and_parity.py
-python test_dict_diff_and_parity.py
+python test_gui_and_parity.py --require-live-socket
+python test_dict_diff_and_parity.py --require-live-socket
+python test_migrate_and_validate.py --require-live-socket
+python test_xlsx_and_unpivot.py --require-live-socket
 ```

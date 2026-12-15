@@ -18,11 +18,36 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from redcap_dict_diff import diff_dictionary_files  # noqa: E402
-from redcap_flatten import VALID_COLUMN_ORDERS, VALID_MODES, convert_redcap, inspect_redcap  # noqa: E402
+from redcap_dict_diff import (  # noqa: E402
+    diff_dictionary_files,
+    diff_multisite_dictionaries,
+    parse_dictionary_any,
+    render_multisite_csv,
+    render_multisite_html,
+)
+from redcap_flatten import (  # noqa: E402
+    VALID_COLUMN_ORDERS,
+    VALID_MODES,
+    convert_redcap,
+    inspect_redcap,
+    unpivot_singleline,
+)
+from redcap_migrate import (  # noqa: E402
+    apply_migration_crosswalk,
+    build_migration_plan,
+    render_crosswalk_csv,
+    render_migration_script_py,
+)
+from redcap_validate import validate_redcap_files  # noqa: E402
+from redcap_xlsx import (  # noqa: E402
+    build_converter_xlsx,
+    build_diff_xlsx,
+    build_multisite_xlsx,
+    build_validation_xlsx,
+)
 
 SERVER_NAME = "redcap-singleline-mcp"
-SERVER_VERSION = "1.1.0"
+SERVER_VERSION = "2.0.0"
 PROTOCOL_VERSION = "2024-11-05"
 
 TOOLS: list[dict[str, Any]] = [
@@ -38,6 +63,7 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "input_path": {"type": "string", "description": "Path to REDCap CSV/TSV file"},
                 "id_col": {"type": "string", "description": "Optional record ID column override"},
+                "dictionary_path": {"type": "string", "description": "Optional Data Dictionary CSV/TSV or ODM XML for PHI & metadata annotation"},
             },
             "required": ["input_path"],
         },
@@ -78,6 +104,10 @@ TOOLS: list[dict[str, Any]] = [
                 },
                 "filter_events": {"type": "array", "items": {"type": "string"}},
                 "filter_instruments": {"type": "array", "items": {"type": "string"}},
+                "dictionary_path": {"type": "string"},
+                "decode_labels": {"type": "boolean", "default": False},
+                "label_checkbox_headers": {"type": "boolean", "default": False},
+                "exclude_identifiers": {"type": "boolean", "default": False},
                 "preview_limit": {"type": "integer", "default": 5, "description": "Max records to preview"},
             },
             "required": ["input_path"],
@@ -119,6 +149,10 @@ TOOLS: list[dict[str, Any]] = [
                 },
                 "filter_events": {"type": "array", "items": {"type": "string"}},
                 "filter_instruments": {"type": "array", "items": {"type": "string"}},
+                "dictionary_path": {"type": "string"},
+                "decode_labels": {"type": "boolean", "default": False},
+                "label_checkbox_headers": {"type": "boolean", "default": False},
+                "exclude_identifiers": {"type": "boolean", "default": False},
                 "profile_path": {"type": "string", "description": "Optional JSON profile to load settings from"},
             },
             "required": ["input_path", "output_path"],
@@ -168,8 +202,117 @@ TOOLS: list[dict[str, Any]] = [
                 },
                 "html_output_path": {"type": "string", "description": "Optional output path for standalone HTML audit report"},
                 "csv_output_path": {"type": "string", "description": "Optional output path for audit-ready CSV delta table"},
+                "xlsx_output_path": {"type": "string", "description": "Optional output path for multi-sheet Excel (.xlsx) workbook"},
             },
             "required": ["dict_a_path", "dict_b_path"],
+        },
+    },
+    {
+        "name": "generate_migration_crosswalk",
+        "description": (
+            "Generate a Cross-Database MigrationPlan, audit crosswalk CSV, and standalone Python 3 remapping "
+            "script from two REDCap dictionaries (handles column renames, recoded choices, date format flips, "
+            "missing data code recodes, and dropped variables)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "dict_a_path": {"type": "string", "description": "Path to Baseline / DB A Dictionary CSV/XML"},
+                "dict_b_path": {"type": "string", "description": "Path to Target / DB B Dictionary CSV/XML"},
+                "label_a": {"type": "string"},
+                "label_b": {"type": "string"},
+                "script_output_path": {"type": "string", "description": "Optional path to write standalone migrate_redcap_data.py"},
+                "crosswalk_csv_path": {"type": "string", "description": "Optional path to write crosswalk CSV"},
+            },
+            "required": ["dict_a_path", "dict_b_path"],
+        },
+    },
+    {
+        "name": "apply_migration_crosswalk",
+        "description": (
+            "Transform a Database A REDCap data CSV/TSV export using the MigrationPlan derived from "
+            "Baseline Dictionary A and Target Dictionary B, writing a DB B-aligned output CSV."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "dict_a_path": {"type": "string"},
+                "dict_b_path": {"type": "string"},
+                "data_input_path": {"type": "string"},
+                "data_output_path": {"type": "string"},
+                "label_a": {"type": "string"},
+                "label_b": {"type": "string"},
+            },
+            "required": ["dict_a_path", "dict_b_path", "data_input_path", "data_output_path"],
+        },
+    },
+    {
+        "name": "validate_redcap_data",
+        "description": (
+            "Pre-flight validate a REDCap data CSV/TSV export against a target Data Dictionary CSV or ODM XML "
+            "before import (choice codes, checkboxes, dates, numeric/email bounds, required fields, PHI audit, "
+            "and XML event/form/repeating topology), optionally writing HTML, CSV, and XLSX reports."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "data_path": {"type": "string"},
+                "dict_path": {"type": "string"},
+                "dict_label": {"type": "string"},
+                "html_output_path": {"type": "string"},
+                "csv_output_path": {"type": "string"},
+                "xlsx_output_path": {"type": "string"},
+            },
+            "required": ["data_path", "dict_path"],
+        },
+    },
+    {
+        "name": "diff_multisite_dictionaries",
+        "description": (
+            "Compare 1 Master REDCap dictionary (CSV or ODM XML) against multiple participating Site dictionaries "
+            "to compute per-site concordance percentages and a variable-by-site drift matrix."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "master_path": {"type": "string"},
+                "master_label": {"type": "string"},
+                "sites": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string"},
+                            "label": {"type": "string"},
+                        },
+                        "required": ["path"],
+                    },
+                },
+                "ignore_whitespace_html": {"type": "boolean", "default": False},
+                "ignore_same_form_reorder": {"type": "boolean", "default": False},
+                "html_output_path": {"type": "string"},
+                "csv_output_path": {"type": "string"},
+                "xlsx_output_path": {"type": "string"},
+            },
+            "required": ["master_path", "sites"],
+        },
+    },
+    {
+        "name": "unpivot_singleline_to_redcap",
+        "description": (
+            "Reverse wide-to-long pivot: reconstruct standard REDCap multi-line long CSV/TSV (or .xlsx) "
+            "from wide single-line columns (field__event_inst_i#)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "input_path": {"type": "string"},
+                "output_path": {"type": "string"},
+                "id_col": {"type": "string"},
+                "known_events": {"type": "array", "items": {"type": "string"}},
+                "known_instruments": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["input_path", "output_path"],
         },
     },
 ]
@@ -177,7 +320,11 @@ TOOLS: list[dict[str, Any]] = [
 
 def _dispatch_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
     if name == "inspect_redcap_csv":
-        return inspect_redcap(args["input_path"], id_col=args.get("id_col"))
+        return inspect_redcap(
+            args["input_path"],
+            id_col=args.get("id_col"),
+            dictionary_path=args.get("dictionary_path"),
+        )
 
     if name == "preview_singleline":
         return convert_redcap(
@@ -192,6 +339,10 @@ def _dispatch_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             filter_instruments=args.get("filter_instruments"),
             preview_limit=int(args.get("preview_limit", 5)),
             column_order=args.get("column_order", "field"),
+            dictionary_path=args.get("dictionary_path"),
+            decode_labels=bool(args.get("decode_labels", False)),
+            label_checkbox_headers=bool(args.get("label_checkbox_headers", False)),
+            exclude_identifiers=bool(args.get("exclude_identifiers", False)),
         )
 
     if name == "convert_redcap_to_singleline":
@@ -201,6 +352,10 @@ def _dispatch_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
         sep = args.get("sep", "; ")
         tag_instance = bool(args.get("tag_instance", False))
         column_order = args.get("column_order", "field")
+        dict_path = args.get("dictionary_path")
+        decode_labels = bool(args.get("decode_labels", False))
+        label_cb = bool(args.get("label_checkbox_headers", False))
+        exclude_phi = bool(args.get("exclude_identifiers", False))
         if args.get("profile_path"):
             prof = json.loads(Path(args["profile_path"]).read_text(encoding="utf-8"))
             fields = fields or prof.get("fields")
@@ -211,6 +366,38 @@ def _dispatch_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             sep = args.get("sep", prof.get("sep", "; "))
             tag_instance = bool(args.get("tag_instance", prof.get("tag_instance", False)))
             column_order = args.get("column_order", prof.get("column_order", "field"))
+            dict_path = dict_path or prof.get("dictionary_path")
+            decode_labels = decode_labels or bool(prof.get("decode_labels", False))
+            label_cb = label_cb or bool(prof.get("label_checkbox_headers", False))
+            exclude_phi = exclude_phi or bool(prof.get("exclude_identifiers", False))
+
+        out_p = Path(args["output_path"])
+        if out_p.suffix.lower() == ".xlsx":
+            schema = parse_dictionary_any(dict_path) if dict_path else None
+            res = convert_redcap(
+                input_path=args["input_path"],
+                output_path=None,
+                fields=fields,
+                default_mode=default_mode,
+                field_modes=field_modes,
+                id_col=args.get("id_col"),
+                sep=sep,
+                tag_instance=tag_instance,
+                filter_events=args.get("filter_events"),
+                filter_instruments=args.get("filter_instruments"),
+                column_order=column_order,
+                dictionary_schema=schema,
+                decode_labels=decode_labels,
+                label_checkbox_headers=label_cb,
+                exclude_identifiers=exclude_phi,
+                return_all_rows=True,
+            )
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            out_p.write_bytes(build_converter_xlsx(res, dict_schema=schema))
+            res.pop("all_rows", None)
+            res["output_file"] = str(out_p.resolve())
+            return res
+
         return convert_redcap(
             input_path=args["input_path"],
             output_path=args["output_path"],
@@ -223,6 +410,10 @@ def _dispatch_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             filter_events=args.get("filter_events"),
             filter_instruments=args.get("filter_instruments"),
             column_order=column_order,
+            dictionary_path=dict_path,
+            decode_labels=decode_labels,
+            label_checkbox_headers=label_cb,
+            exclude_identifiers=exclude_phi,
         )
 
     if name == "manage_conversion_profile":
@@ -234,7 +425,7 @@ def _dispatch_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
         return {"status": "loaded", "profile": json.loads(p.read_text(encoding="utf-8"))}
 
     if name == "diff_redcap_dictionaries":
-        return diff_dictionary_files(
+        res = diff_dictionary_files(
             path_a=args["dict_a_path"],
             path_b=args["dict_b_path"],
             label_a=args.get("label_a"),
@@ -243,6 +434,107 @@ def _dispatch_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             ignore_same_form_reorder=bool(args.get("ignore_same_form_reorder", False)),
             html_out=args.get("html_output_path") or None,
             csv_out=args.get("csv_output_path") or None,
+        )
+        if args.get("xlsx_output_path"):
+            xp = Path(args["xlsx_output_path"])
+            xp.parent.mkdir(parents=True, exist_ok=True)
+            xp.write_bytes(build_diff_xlsx(res))
+            res["meta"]["xlsx_report_path"] = str(xp.resolve())
+        return res
+
+    if name == "generate_migration_crosswalk":
+        sa = parse_dictionary_any(args["dict_a_path"], label=args.get("label_a"))
+        sb = parse_dictionary_any(args["dict_b_path"], label=args.get("label_b"))
+        plan = build_migration_plan(sa, sb)
+        if args.get("script_output_path"):
+            sp = Path(args["script_output_path"])
+            sp.parent.mkdir(parents=True, exist_ok=True)
+            sp.write_text(render_migration_script_py(plan), encoding="utf-8", newline="")
+            plan["meta"]["script_output_path"] = str(sp.resolve())
+        if args.get("crosswalk_csv_path"):
+            cp = Path(args["crosswalk_csv_path"])
+            cp.parent.mkdir(parents=True, exist_ok=True)
+            cp.write_text(render_crosswalk_csv(plan), encoding="utf-8", newline="")
+            plan["meta"]["crosswalk_csv_path"] = str(cp.resolve())
+        return plan
+
+    if name == "apply_migration_crosswalk":
+        sa = parse_dictionary_any(args["dict_a_path"], label=args.get("label_a"))
+        sb = parse_dictionary_any(args["dict_b_path"], label=args.get("label_b"))
+        plan = build_migration_plan(sa, sb)
+        res = apply_migration_crosswalk(args["data_input_path"], plan, output_path=args["data_output_path"])
+        return {
+            "headers": res["headers"],
+            "stats": res["stats"],
+            "output_file": res["output_file"],
+        }
+
+    if name == "validate_redcap_data":
+        res = validate_redcap_files(
+            data_path=args["data_path"],
+            dict_path=args["dict_path"],
+            dict_label=args.get("dict_label"),
+            html_out=args.get("html_output_path") or None,
+            csv_out=args.get("csv_output_path") or None,
+        )
+        if args.get("xlsx_output_path"):
+            xp = Path(args["xlsx_output_path"])
+            xp.parent.mkdir(parents=True, exist_ok=True)
+            xp.write_bytes(build_validation_xlsx(res))
+            res["meta"]["xlsx_report_path"] = str(xp.resolve())
+        return res
+
+    if name == "diff_multisite_dictionaries":
+        master_s = parse_dictionary_any(args["master_path"], label=args.get("master_label"))
+        site_schemas = [
+            parse_dictionary_any(item["path"], label=item.get("label"))
+            for item in (args.get("sites") or [])
+        ]
+        mx = diff_multisite_dictionaries(
+            master_s,
+            site_schemas,
+            ignore_whitespace_html=bool(args.get("ignore_whitespace_html", False)),
+            ignore_same_form_reorder=bool(args.get("ignore_same_form_reorder", False)),
+        )
+        if args.get("html_output_path"):
+            hp = Path(args["html_output_path"])
+            hp.parent.mkdir(parents=True, exist_ok=True)
+            hp.write_text(render_multisite_html(mx), encoding="utf-8", newline="")
+            mx["meta"]["html_report_path"] = str(hp.resolve())
+        if args.get("csv_output_path"):
+            cp = Path(args["csv_output_path"])
+            cp.parent.mkdir(parents=True, exist_ok=True)
+            cp.write_text(render_multisite_csv(mx), encoding="utf-8", newline="")
+            mx["meta"]["csv_report_path"] = str(cp.resolve())
+        if args.get("xlsx_output_path"):
+            xp = Path(args["xlsx_output_path"])
+            xp.parent.mkdir(parents=True, exist_ok=True)
+            xp.write_bytes(build_multisite_xlsx(mx))
+            mx["meta"]["xlsx_report_path"] = str(xp.resolve())
+        return mx
+
+    if name == "unpivot_singleline_to_redcap":
+        out_p = Path(args["output_path"])
+        if out_p.suffix.lower() == ".xlsx":
+            res = unpivot_singleline(
+                input_source=args["input_path"],
+                output_path=None,
+                id_col=args.get("id_col"),
+                known_events=args.get("known_events"),
+                known_instruments=args.get("known_instruments"),
+                return_all_rows=True,
+            )
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            out_p.write_bytes(build_converter_xlsx(res))
+            res.pop("all_rows", None)
+            res["output_file"] = str(out_p.resolve())
+            return res
+        return unpivot_singleline(
+            input_source=args["input_path"],
+            output_path=args["output_path"],
+            id_col=args.get("id_col"),
+            known_events=args.get("known_events"),
+            known_instruments=args.get("known_instruments"),
         )
 
     raise ValueError(f"Unknown tool: {name}")

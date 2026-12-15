@@ -609,6 +609,10 @@ def parse_dictionary_xml(
     repeating_events: list[dict[str, str]] = []
     repeating_instruments: list[dict[str, str]] = []
     surveys: dict[str, dict[str, Any]] = {}
+    alerts: list[dict[str, Any]] = []
+    data_quality_rules: list[dict[str, Any]] = []
+    reports: list[dict[str, Any]] = []
+    languages: list[str] = []
 
     if gv_el is not None:
         for child in gv_el:
@@ -660,6 +664,49 @@ def parse_dictionary_xml(
                                 "title": stitle,
                                 "survey_enabled": True if sen == "" else _bool_flag(sen),
                             }
+            elif loc == "AlertsGroup":
+                for sub in child.iter():
+                    if _xml_local(sub.tag) in ("Alerts", "Alert"):
+                        atitle = (_xml_attr(sub, "alert_title") or _xml_attr(sub, "title")).strip()
+                        acond = (_xml_attr(sub, "alert_condition") or _xml_attr(sub, "condition")).strip()
+                        asubj = (_xml_attr(sub, "email_subject") or _xml_attr(sub, "subject")).strip()
+                        aen = _xml_attr(sub, "alert_enabled")
+                        if atitle or acond or asubj:
+                            alerts.append(
+                                {
+                                    "alert_title": atitle or f"alert_{len(alerts) + 1}",
+                                    "alert_condition": acond,
+                                    "email_subject": asubj,
+                                    "alert_enabled": True if aen == "" else _bool_flag(aen),
+                                }
+                            )
+            elif loc == "DataQualityRulesGroup":
+                for sub in child.iter():
+                    if _xml_local(sub.tag) in ("DataQualityRules", "Rule"):
+                        rname = (_xml_attr(sub, "rule_name") or _xml_attr(sub, "name")).strip()
+                        rlogic = (_xml_attr(sub, "rule_logic") or _xml_attr(sub, "logic")).strip()
+                        rrt = _xml_attr(sub, "real_time_execution")
+                        if rname or rlogic:
+                            data_quality_rules.append(
+                                {
+                                    "rule_name": rname or f"rule_{len(data_quality_rules) + 1}",
+                                    "rule_logic": rlogic,
+                                    "real_time_execution": _bool_flag(rrt) if rrt else False,
+                                }
+                            )
+            elif loc == "ReportsGroup":
+                for sub in child.iter():
+                    if _xml_local(sub.tag) in ("Reports", "Report"):
+                        rtitle = (_xml_attr(sub, "title") or _xml_attr(sub, "report_title")).strip()
+                        rlim = (_xml_attr(sub, "limiter_logic") or _xml_attr(sub, "limiter")).strip()
+                        if rtitle:
+                            reports.append({"title": rtitle, "limiter_logic": rlim})
+            elif loc == "MultiLanguageManagement":
+                for sub in child.iter():
+                    if _xml_local(sub.tag) in ("Languages", "Language"):
+                        lname = (_xml_attr(sub, "name") or _xml_attr(sub, "language") or _xml_text(sub)).strip()
+                        if lname and lname not in languages:
+                            languages.append(lname)
 
     # MetaDataVersion sub-elements
     form_defs: list[Any] = []
@@ -959,6 +1006,10 @@ def parse_dictionary_xml(
             "repeating_instruments": repeating_instruments,
             "missing_data_codes": parse_choices(missing_data_codes_raw),
             "surveys": surveys,
+            "alerts": alerts,
+            "data_quality_rules": data_quality_rules,
+            "reports": reports,
+            "languages": languages,
         },
     }
 
@@ -1614,6 +1665,55 @@ def _diff_project_metadata(
                 form_b=frm,
             )
 
+    # Alerts
+    al_a = {a["alert_title"]: a for a in pm_a.get("alerts", [])}
+    al_b = {a["alert_title"]: a for a in pm_b.get("alerts", [])}
+    for title in sorted(set(al_a) | set(al_b)):
+        if title not in al_b:
+            add_pc("high", "alert_removed", "alert", title, al_a[title]["alert_condition"] or "enabled", "", f"Alert '{title}' removed.")
+        elif title not in al_a:
+            add_pc("medium", "alert_added", "alert", title, "", al_b[title]["alert_condition"] or "enabled", f"Alert '{title}' added.")
+        else:
+            aa, ab = al_a[title], al_b[title]
+            sig_a = f"cond={aa['alert_condition']} | subj={aa['email_subject']} | en={aa['alert_enabled']}"
+            sig_b = f"cond={ab['alert_condition']} | subj={ab['email_subject']} | en={ab['alert_enabled']}"
+            if sig_a != sig_b:
+                add_pc("high", "alert_changed", "alert", title, sig_a, sig_b, f"Alert '{title}' trigger, subject, or enabled state modified.")
+
+    # Data Quality Rules
+    dq_a = {r["rule_name"]: r for r in pm_a.get("data_quality_rules", [])}
+    dq_b = {r["rule_name"]: r for r in pm_b.get("data_quality_rules", [])}
+    for rname in sorted(set(dq_a) | set(dq_b)):
+        if rname not in dq_b:
+            add_pc("high", "dq_rule_removed", "data_quality_rule", rname, dq_a[rname]["rule_logic"], "", f"Data Quality rule '{rname}' removed.")
+        elif rname not in dq_a:
+            add_pc("medium", "dq_rule_added", "data_quality_rule", rname, "", dq_b[rname]["rule_logic"], f"Data Quality rule '{rname}' added.")
+        else:
+            ra, rb = dq_a[rname], dq_b[rname]
+            sig_a = f"{ra['rule_logic']} [rt={ra['real_time_execution']}]"
+            sig_b = f"{rb['rule_logic']} [rt={rb['real_time_execution']}]"
+            if sig_a != sig_b:
+                add_pc("high", "dq_rule_changed", "data_quality_rule", rname, sig_a, sig_b, f"Data Quality rule '{rname}' logic or real-time setting modified.")
+
+    # Reports
+    rep_a = {r["title"]: r for r in pm_a.get("reports", [])}
+    rep_b = {r["title"]: r for r in pm_b.get("reports", [])}
+    for rtitle in sorted(set(rep_a) | set(rep_b)):
+        if rtitle not in rep_b:
+            add_pc("low", "report_removed", "report", rtitle, rep_a[rtitle]["limiter_logic"], "", f"Report '{rtitle}' removed.")
+        elif rtitle not in rep_a:
+            add_pc("low", "report_added", "report", rtitle, "", rep_b[rtitle]["limiter_logic"], f"Report '{rtitle}' added.")
+        elif rep_a[rtitle]["limiter_logic"] != rep_b[rtitle]["limiter_logic"]:
+            add_pc("low", "report_changed", "report", rtitle, rep_a[rtitle]["limiter_logic"], rep_b[rtitle]["limiter_logic"], f"Report '{rtitle}' filter logic changed.")
+
+    # Multi-Language Management (MLM) Languages
+    langs_a = set(pm_a.get("languages", []))
+    langs_b = set(pm_b.get("languages", []))
+    for lang in sorted(langs_a - langs_b):
+        add_pc("high", "mlm_language_removed", "language", lang, lang, "", f"MLM language '{lang}' removed.")
+    for lang in sorted(langs_b - langs_a):
+        add_pc("medium", "mlm_language_added", "language", lang, "", lang, f"MLM language '{lang}' added.")
+
     pchanges.sort(key=lambda p: (SEVERITY_RANK[p["severity"]], p["scope"], p["target_name"], p["change_type"]))
     return pchanges, counts
 
@@ -2245,7 +2345,37 @@ def diff_dictionaries(
             related_variable=br["target_variable"],
         )
 
-    # 7. Project-Level Metadata Diff (when both sides are ODM XML)
+    # 7. Matrix Group Sibling Consistency Audit on Target Schema B
+    matrix_groups: dict[str, list[dict[str, Any]]] = {}
+    for fb in schema_b["fields"]:
+        mg = fb.get("matrix_group_name", "").strip()
+        if mg:
+            matrix_groups.setdefault(mg, []).append(fb)
+    for mg in sorted(matrix_groups):
+        gfields = matrix_groups[mg]
+        if len(gfields) < 2:
+            continue
+        sigs: list[tuple[str, tuple[tuple[str, str], ...]]] = []
+        for gf in gfields:
+            sigs.append((gf["field_type"], tuple((c["code"], c["label"]) for c in gf.get("choices", []))))
+        base_sig = sigs[0]
+        for idx in range(1, len(gfields)):
+            if sigs[idx] != base_sig:
+                gf = gfields[idx]
+                add_change(
+                    "high",
+                    "matrix_inconsistency",
+                    gf["variable_field_name"],
+                    gf["form_name"],
+                    gf["form_name"],
+                    "matrix_group_name",
+                    f"{base_sig[0]} ({len(base_sig[1])} opts)",
+                    f"{sigs[idx][0]} ({len(sigs[idx][1])} opts)",
+                    f"Matrix group '{mg}' has inconsistent field_type or choices on '{gf['variable_field_name']}' compared to '{gfields[0]['variable_field_name']}'.",
+                    related_variable=gfields[0]["variable_field_name"],
+                )
+
+    # 8. Project-Level Metadata Diff (when both sides are ODM XML)
     project_changes, proj_counts = _diff_project_metadata(schema_a, schema_b)
     for pc in project_changes:
         add_change(
@@ -2684,6 +2814,231 @@ def render_diff_html(diff_result: dict[str, Any], generated_at: str | None = Non
   if (searchEl) searchEl.addEventListener("input", apply);
 }})();
 </script>
+</body>
+</html>
+"""
+
+
+def diff_multisite_dictionaries(
+    master_schema: dict[str, Any],
+    site_schemas: list[dict[str, Any]],
+    ignore_whitespace_html: bool = False,
+    ignore_same_form_reorder: bool = False,
+) -> dict[str, Any]:
+    """Compare 1 Master dictionary against N Site dictionaries into a side-by-side Matrix Diff."""
+    if not site_schemas:
+        raise ValueError("Provide at least one site dictionary to compare against Master.")
+
+    master_vars = [f["variable_field_name"] for f in master_schema["fields"]]
+    master_map = {f["variable_field_name"]: f for f in master_schema["fields"]}
+    master_set = set(master_vars)
+
+    site_diffs: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    site_summaries: list[dict[str, Any]] = []
+    extra_vars_set: set[str] = set()
+
+    for site_s in site_schemas:
+        d = diff_dictionaries(
+            master_schema,
+            site_s,
+            ignore_whitespace_html=ignore_whitespace_html,
+            ignore_same_form_reorder=ignore_same_form_reorder,
+        )
+        site_diffs.append((site_s, d))
+        bad_master_vars: set[str] = set()
+        for c in d["changes"]:
+            if c["severity"] in ("critical", "high") and c["variable_name"] in master_set:
+                bad_master_vars.add(c["variable_name"])
+        conc = (
+            math.floor((100.0 * (len(master_vars) - len(bad_master_vars)) / len(master_vars)) * 10.0 + 0.5 + 1e-12) / 10.0
+            if master_vars
+            else 100.0
+        )
+        s = d["summary"]
+        site_summaries.append(
+            {
+                "site_label": site_s["label"],
+                "filename": site_s["filename"],
+                "schema_format": site_s["schema_format"],
+                "field_count": site_s["field_count"],
+                "critical": s["critical"],
+                "high": s["high"],
+                "medium": s["medium"],
+                "low": s["low"],
+                "total_changes": s["total_changes"],
+                "concordance_pct": conc,
+            }
+        )
+        for sf in site_s["fields"]:
+            sv = sf["variable_field_name"]
+            if sv not in master_set:
+                extra_vars_set.add(sv)
+
+    all_vars = master_vars + sorted(extra_vars_set)
+    # Build lookup per site: variable_name -> (worst_sev, summary_list)
+    per_site_var_info: dict[str, dict[str, dict[str, Any]]] = {}
+    for site_s, d in site_diffs:
+        slbl = site_s["label"]
+        site_map: dict[str, dict[str, Any]] = {}
+        site_field_set = {f["variable_field_name"] for f in site_s["fields"]}
+        for ch in d["changes"]:
+            vn = ch["variable_name"]
+            if not vn:
+                continue
+            cur = site_map.get(vn)
+            if cur is None:
+                site_map[vn] = {"status": ch["severity"], "change_types": [ch["change_type"]]}
+            else:
+                if SEVERITY_RANK[ch["severity"]] < SEVERITY_RANK.get(cur["status"], 99):
+                    cur["status"] = ch["severity"]
+                if ch["change_type"] not in cur["change_types"]:
+                    cur["change_types"].append(ch["change_type"])
+        for vn in all_vars:
+            if vn not in site_map:
+                if vn in master_set and vn in site_field_set:
+                    site_map[vn] = {"status": "match", "change_types": []}
+                elif vn in master_set and vn not in site_field_set:
+                    site_map[vn] = {"status": "missing", "change_types": ["field_removed"]}
+                else:
+                    site_map[vn] = {"status": "absent", "change_types": []}
+            elif vn not in master_set and vn in site_field_set:
+                site_map[vn]["status"] = "extra"
+        per_site_var_info[slbl] = site_map
+
+    variable_matrix: list[dict[str, Any]] = []
+    for vn in all_vars:
+        mf = master_map.get(vn)
+        row_sites: dict[str, dict[str, str]] = {}
+        for ss in site_summaries:
+            slbl = ss["site_label"]
+            info = per_site_var_info[slbl][vn]
+            row_sites[slbl] = {
+                "status": info["status"],
+                "summary": ", ".join(info["change_types"]) if info["change_types"] else info["status"],
+            }
+        variable_matrix.append(
+            {
+                "variable_name": vn,
+                "master_form": mf["form_name"] if mf else "",
+                "master_type": mf["field_type"] if mf else "",
+                "in_master": mf is not None,
+                "sites": row_sites,
+            }
+        )
+
+    return {
+        "meta": {
+            "master_label": master_schema["label"],
+            "master_filename": master_schema["filename"],
+            "master_field_count": master_schema["field_count"],
+            "site_count": len(site_schemas),
+            "site_labels": [s["label"] for s in site_schemas],
+        },
+        "site_summaries": site_summaries,
+        "variable_matrix": variable_matrix,
+    }
+
+
+def render_multisite_csv(matrix_res: dict[str, Any]) -> str:
+    """Serialize Multi-Site Matrix Diff to UTF-8-BOM CSV."""
+    labels = matrix_res["meta"]["site_labels"]
+    headers = ["variable_name", "master_form", "master_type", "in_master"]
+    for lbl in labels:
+        headers.extend([f"{lbl}__status", f"{lbl}__summary"])
+    lines = [",".join(_csv_escape(h) for h in headers)]
+    for row in matrix_res.get("variable_matrix", []):
+        vals = [row["variable_name"], row["master_form"], row["master_type"], "true" if row["in_master"] else "false"]
+        for lbl in labels:
+            st = row["sites"].get(lbl, {"status": "", "summary": ""})
+            vals.extend([st["status"], st["summary"]])
+        lines.append(",".join(_csv_escape(v) for v in vals))
+    return "\ufeff" + "\r\n".join(lines) + "\r\n"
+
+
+def render_multisite_html(matrix_res: dict[str, Any], generated_at: str | None = None) -> str:
+    """Generate a zero-external-dependency color-coded Multi-Site Matrix Diff HTML report."""
+    meta = matrix_res["meta"]
+    sites = matrix_res["site_summaries"]
+    rows = matrix_res["variable_matrix"]
+    ts = generated_at or _dt.datetime.now().strftime("%Y-%m-%d %H:%M")
+
+    site_cards = "".join(
+        f"<tr><td><strong>{_esc(s['site_label'])}</strong><div class='sub mono'>{_esc(s['filename'])}</div></td>"
+        f"<td class='mono'>{_esc(s['schema_format'])}</td>"
+        f"<td>{s['field_count']}</td>"
+        f"<td><strong>{s['concordance_pct']}%</strong></td>"
+        f"<td><span class='badge sev-critical'>{s['critical']}</span></td>"
+        f"<td><span class='badge sev-high'>{s['high']}</span></td>"
+        f"<td><span class='badge sev-medium'>{s['medium']}</span></td>"
+        f"<td><span class='badge sev-low'>{s['low']}</span></td></tr>"
+        for s in sites
+    )
+
+    site_ths = "".join(f"<th>{_esc(lbl)}</th>" for lbl in meta["site_labels"])
+    matrix_trs = []
+    for r in rows:
+        cells = []
+        for lbl in meta["site_labels"]:
+            st = r["sites"][lbl]
+            status = st["status"]
+            cells.append(f"<td class='st-{_esc(status)}' title='{_esc(st['summary'])}'><span class='badge cell-{_esc(status)}'>{_esc(status)}</span></td>")
+        matrix_trs.append(
+            f"<tr><td class='mono'>{_esc(r['variable_name'])}</td>"
+            f"<td class='mono'>{_esc(r['master_form'] or '-')}</td>"
+            f"<td class='mono'>{_esc(r['master_type'] or '-')}</td>{''.join(cells)}</tr>"
+        )
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>REDCap Multi-Site Matrix Diff: {_esc(meta['master_label'])}</title>
+<style>
+  :root {{ --bg:#f8fafc; --card:#fff; --border:#d8e1ec; --text:#0f172a; --muted:#475569; --mono:ui-monospace,Menlo,Consolas,monospace; }}
+  * {{ box-sizing:border-box; }}
+  body {{ margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif; background:var(--bg); color:var(--text); font-size:13.5px; line-height:1.45; }}
+  .wrap {{ max-width:1280px; margin:0 auto; padding:20px; }}
+  .card {{ background:var(--card); border:1px solid var(--border); border-radius:10px; padding:16px 18px; margin-bottom:16px; overflow:auto; }}
+  h1 {{ margin:0 0 4px; font-size:20px; }}
+  h2 {{ margin:0 0 10px; font-size:15.5px; }}
+  .meta {{ color:var(--muted); font-size:12.5px; }}
+  .sub {{ color:var(--muted); font-size:11px; }}
+  .mono {{ font-family:var(--mono); font-size:12px; }}
+  table {{ width:100%; border-collapse:collapse; font-size:12.5px; }}
+  th, td {{ border-bottom:1px solid var(--border); padding:6px 8px; text-align:left; vertical-align:middle; }}
+  th {{ background:#f1f5f9; font-size:11.5px; text-transform:uppercase; color:var(--muted); }}
+  .badge {{ display:inline-block; padding:2px 7px; border-radius:999px; font-size:10.5px; font-weight:700; text-transform:uppercase; }}
+  .sev-critical, .cell-critical, .cell-missing {{ background:#fef2f2; color:#b91c1c; border:1px solid #fecaca; }}
+  .sev-high, .cell-high {{ background:#fff7ed; color:#c2410c; border:1px solid #fed7aa; }}
+  .sev-medium, .cell-medium, .cell-extra {{ background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe; }}
+  .sev-low, .cell-low {{ background:#f1f5f9; color:#475569; border:1px solid #cbd5e1; }}
+  .cell-match {{ background:#ecfdf5; color:#0f766e; border:1px solid #99f6e4; }}
+  .cell-absent {{ background:#f8fafc; color:#94a3b8; border:1px solid #e2e8f0; }}
+  .btn {{ border:1px solid var(--border); background:#fff; padding:6px 11px; border-radius:7px; cursor:pointer; font-weight:600; font-size:12.5px; }}
+  @media print {{ .no-print {{ display:none !important; }} body {{ background:#fff; }} }}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <section class="card">
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
+      <div>
+        <h1>REDCap Multi-Site Dictionary Matrix Report</h1>
+        <div class="meta"><strong>Master Template:</strong> {_esc(meta['master_label'])} ({_esc(meta['master_filename'])}, {meta['master_field_count']} fields) | <strong>Sites:</strong> {meta['site_count']} | <strong>Generated:</strong> {_esc(ts)}</div>
+      </div>
+      <button class="btn no-print" type="button" onclick="window.print()">Print / Save PDF</button>
+    </div>
+  </section>
+  <section class="card">
+    <h2>Site Concordance Summary</h2>
+    <table><thead><tr><th>Site</th><th>Format</th><th>Fields</th><th>Master Concordance</th><th>Critical</th><th>High</th><th>Medium</th><th>Low</th></tr></thead><tbody>{site_cards}</tbody></table>
+  </section>
+  <section class="card">
+    <h2>Variable Drift Matrix ({len(rows)} variables)</h2>
+    <table><thead><tr><th>Variable</th><th>Master Form</th><th>Type</th>{site_ths}</tr></thead><tbody>{''.join(matrix_trs)}</tbody></table>
+  </section>
+</div>
 </body>
 </html>
 """

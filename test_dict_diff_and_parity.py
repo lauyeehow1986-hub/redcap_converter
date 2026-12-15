@@ -27,11 +27,14 @@ from redcap_dict_diff import (  # noqa: E402
     DIFF_CSV_COLUMNS,
     diff_dictionaries,
     diff_dictionary_files,
+    diff_multisite_dictionaries,
     parse_dictionary_any,
     parse_dictionary_csv,
     parse_dictionary_xml,
     render_diff_csv,
     render_diff_html,
+    render_multisite_csv,
+    render_multisite_html,
 )
 from redcap_gui_server import RedcapGuiApp, create_server  # noqa: E402
 
@@ -824,6 +827,245 @@ def test_cli_and_mcp(dict_a: Path, dict_b: Path, td: Path) -> None:
     assert mcp_xml_html.is_file()
 
 
+def test_milestone4_deeper_xml_and_multisite(td: Path) -> None:
+    xml_m1 = td / "m4_a.xml"
+    xml_m2 = td / "m4_b.xml"
+    xml_m1.write_text(
+        """<?xml version="1.0" encoding="UTF-8"?>
+<ODM xmlns="urn:cdisc:odm:v1.3" xmlns:redcap="urn:redcap:odm:metadata" ODMVersion="1.3.1">
+  <Study OID="Study.M1">
+    <GlobalVariables>
+      <StudyName>M4 A</StudyName>
+      <redcap:AlertsGroup>
+        <redcap:Alerts alert_title="SAE Alert" alert_condition="[sae]='1'" email_subject="SAE!" alert_enabled="1"/>
+      </redcap:AlertsGroup>
+      <redcap:DataQualityRulesGroup>
+        <redcap:DataQualityRules rule_name="Age Check" rule_logic="[age] &gt; 120" real_time_execution="1"/>
+      </redcap:DataQualityRulesGroup>
+      <redcap:ReportsGroup>
+        <redcap:Reports title="Enrolled List" limiter_logic="[enrolled]='1'"/>
+      </redcap:ReportsGroup>
+      <redcap:MultiLanguageManagement>
+        <redcap:Languages name="English"/>
+        <redcap:Languages name="Spanish"/>
+      </redcap:MultiLanguageManagement>
+    </GlobalVariables>
+    <MetaDataVersion OID="MDV.M1" Name="M1">
+      <FormDef OID="Form.core" Name="Core" redcap:FormName="core"/>
+      <CodeList OID="CL.q1"><CodeListItem CodedValue="1"><Decode><TranslatedText>Yes</TranslatedText></Decode></CodeListItem><CodeListItem CodedValue="0"><Decode><TranslatedText>No</TranslatedText></Decode></CodeListItem></CodeList>
+      <ItemDef OID="study_id" Name="study_id" redcap:Variable="study_id" redcap:FormName="core" redcap:FieldType="text"><Question><TranslatedText>ID</TranslatedText></Question></ItemDef>
+      <ItemDef OID="m_q1" Name="m_q1" redcap:Variable="m_q1" redcap:FormName="core" redcap:FieldType="radio" redcap:MatrixGroupName="mg_pain"><Question><TranslatedText>Q1</TranslatedText></Question><CodeListRef CodeListOID="CL.q1"/></ItemDef>
+      <ItemDef OID="m_q2" Name="m_q2" redcap:Variable="m_q2" redcap:FormName="core" redcap:FieldType="radio" redcap:MatrixGroupName="mg_pain"><Question><TranslatedText>Q2</TranslatedText></Question><CodeListRef CodeListOID="CL.q1"/></ItemDef>
+    </MetaDataVersion>
+  </Study>
+</ODM>
+""",
+        encoding="utf-8",
+    )
+    xml_m2.write_text(
+        """<?xml version="1.0" encoding="UTF-8"?>
+<ODM xmlns="urn:cdisc:odm:v1.3" xmlns:redcap="urn:redcap:odm:metadata" ODMVersion="1.3.1">
+  <Study OID="Study.M2">
+    <GlobalVariables>
+      <StudyName>M4 B</StudyName>
+      <redcap:AlertsGroup>
+        <redcap:Alerts alert_title="SAE Alert" alert_condition="[sae]='1' and [serious]='1'" email_subject="Urgent SAE" alert_enabled="1"/>
+        <redcap:Alerts alert_title="Followup Due" alert_condition="[day] &gt;= 30" email_subject="Followup" alert_enabled="1"/>
+      </redcap:AlertsGroup>
+      <redcap:DataQualityRulesGroup>
+        <redcap:DataQualityRules rule_name="Age Check" rule_logic="[age] &gt; 100" real_time_execution="0"/>
+      </redcap:DataQualityRulesGroup>
+      <redcap:ReportsGroup>
+        <redcap:Reports title="Enrolled List" limiter_logic="[enrolled]='1' and [consented]='1'"/>
+      </redcap:ReportsGroup>
+      <redcap:MultiLanguageManagement>
+        <redcap:Languages name="English"/>
+        <redcap:Languages name="Mandarin"/>
+      </redcap:MultiLanguageManagement>
+    </GlobalVariables>
+    <MetaDataVersion OID="MDV.M2" Name="M2">
+      <FormDef OID="Form.core" Name="Core" redcap:FormName="core"/>
+      <CodeList OID="CL.q1"><CodeListItem CodedValue="1"><Decode><TranslatedText>Yes</TranslatedText></Decode></CodeListItem><CodeListItem CodedValue="0"><Decode><TranslatedText>No</TranslatedText></Decode></CodeListItem></CodeList>
+      <CodeList OID="CL.q2b"><CodeListItem CodedValue="1"><Decode><TranslatedText>Yes</TranslatedText></Decode></CodeListItem></CodeList>
+      <ItemDef OID="study_id" Name="study_id" redcap:Variable="study_id" redcap:FormName="core" redcap:FieldType="text"><Question><TranslatedText>ID</TranslatedText></Question></ItemDef>
+      <ItemDef OID="m_q1" Name="m_q1" redcap:Variable="m_q1" redcap:FormName="core" redcap:FieldType="radio" redcap:MatrixGroupName="mg_pain"><Question><TranslatedText>Q1</TranslatedText></Question><CodeListRef CodeListOID="CL.q1"/></ItemDef>
+      <ItemDef OID="m_q2" Name="m_q2" redcap:Variable="m_q2" redcap:FormName="core" redcap:FieldType="radio" redcap:MatrixGroupName="mg_pain"><Question><TranslatedText>Q2</TranslatedText></Question><CodeListRef CodeListOID="CL.q2b"/></ItemDef>
+    </MetaDataVersion>
+  </Study>
+</ODM>
+""",
+        encoding="utf-8",
+    )
+
+    sa = parse_dictionary_xml(xml_m1, label="M4 A")
+    sb = parse_dictionary_xml(xml_m2, label="M4 B")
+    d = diff_dictionaries(sa, sb)
+    ctypes = {c["change_type"] for c in d["changes"]}
+    assert {
+        "alert_changed",
+        "alert_added",
+        "dq_rule_changed",
+        "report_changed",
+        "mlm_language_removed",
+        "mlm_language_added",
+        "matrix_inconsistency",
+    }.issubset(ctypes), f"Missing Milestone 4 diff change types: {ctypes}"
+
+    # Multi-Site Matrix (1 Master vs 2 Sites)
+    master_p = td / "ms_master.csv"
+    site1_p = td / "ms_site1.csv"
+    site2_p = td / "ms_site2.csv"
+    _write_csv(
+        master_p,
+        UI_HEADERS,
+        [
+            ["study_id", "demo", "", "text", "ID", "", "", "", "", "", "y", "", "y", "", "", "", "", ""],
+            ["age", "demo", "", "text", "Age", "", "", "integer", "0", "120", "", "", "", "", "", "", "", ""],
+            ["bp", "vitals", "", "text", "BP", "", "", "integer", "50", "250", "", "", "", "", "", "", "", ""],
+        ],
+    )
+    _write_csv(
+        site1_p,
+        UI_HEADERS,
+        [
+            ["study_id", "demo", "", "text", "ID", "", "", "", "", "", "y", "", "y", "", "", "", "", ""],
+            ["age", "demo", "", "text", "Age", "", "", "integer", "0", "120", "", "", "", "", "", "", "", ""],
+            ["bp", "vitals", "", "text", "BP", "", "", "integer", "50", "250", "", "", "", "", "", "", "", ""],
+        ],
+    )
+    _write_csv(
+        site2_p,
+        UI_HEADERS,
+        [
+            ["study_id", "demo", "", "text", "ID", "", "", "", "", "", "y", "", "y", "", "", "", "", ""],
+            ["age", "demo", "", "text", "Age", "", "", "number", "0", "120", "", "", "", "", "", "", "", ""],
+            ["extra_var", "vitals", "", "text", "Extra", "", "", "", "", "", "", "", "", "", "", "", "", ""],
+        ],
+    )
+
+    mx_py = diff_multisite_dictionaries(
+        parse_dictionary_any(master_p, label="Master"),
+        [parse_dictionary_any(site1_p, label="Site 1"), parse_dictionary_any(site2_p, label="Site 2")],
+    )
+    assert mx_py["site_summaries"][0]["concordance_pct"] == 100.0
+    assert mx_py["site_summaries"][1]["concordance_pct"] < 100.0
+    ms_csv_py = render_multisite_csv(mx_py)
+    ms_html_py = render_multisite_html(mx_py, generated_at="2026-12-15 16:00")
+    assert not re.findall(r"(?:https?://|//cdn\.|@import\s+url)", ms_html_py, flags=re.IGNORECASE)
+
+    # Python vs JS parity for Milestone 4 XML diff & Multi-Site Matrix
+    engines_js = _extract_js_engines(HTML_PATH.read_text(encoding="utf-8"))
+    m4_js = td / "m4_parity.mjs"
+    m4_js.write_text(
+        'import fs from "node:fs";\n'
+        + engines_js
+        + "\n"
+        + """
+const args = process.argv.slice(2);
+const xml1 = fs.readFileSync(args[0], "utf8");
+const xml2 = fs.readFileSync(args[1], "utf8");
+const s1 = globalThis.RedcapDictDiff.parseDictionaryXmlText(xml1, "M4 A", "m4_a.xml");
+const s2 = globalThis.RedcapDictDiff.parseDictionaryXmlText(xml2, "M4 B", "m4_b.xml");
+const diff = globalThis.RedcapDictDiff.diffDictionaries(s1, s2);
+const m = globalThis.RedcapDictDiff.parseDictionaryAnyText(fs.readFileSync(args[2], "utf8"), "Master", "ms_master.csv");
+const k1 = globalThis.RedcapDictDiff.parseDictionaryAnyText(fs.readFileSync(args[3], "utf8"), "Site 1", "ms_site1.csv");
+const k2 = globalThis.RedcapDictDiff.parseDictionaryAnyText(fs.readFileSync(args[4], "utf8"), "Site 2", "ms_site2.csv");
+const mx = globalThis.RedcapDictDiff.diffMultisiteDictionaries(m, [k1, k2]);
+const mxCsv = globalThis.RedcapDictDiff.renderMultisiteCsv(mx);
+const mxHtml = globalThis.RedcapDictDiff.renderMultisiteHtml(mx, "2026-12-15 16:00");
+process.stdout.write(JSON.stringify({ diff, mx, mxCsv, mxHtml }));
+""",
+        encoding="utf-8",
+    )
+    proc = subprocess.run(
+        ["node", str(m4_js), str(xml_m1), str(xml_m2), str(master_p), str(site1_p), str(site2_p)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    js_out = json.loads(proc.stdout)
+    assert js_out["diff"]["summary"] == d["summary"]
+    assert js_out["diff"]["changes"] == d["changes"]
+    assert js_out["mx"]["site_summaries"] == mx_py["site_summaries"]
+    assert js_out["mx"]["variable_matrix"] == mx_py["variable_matrix"]
+    assert js_out["mxCsv"] == ms_csv_py
+    assert not re.findall(r"(?:https?://|//cdn\.|@import\s+url)", js_out["mxHtml"], flags=re.IGNORECASE)
+
+    # HTTP Multi-Site endpoints
+    app = RedcapGuiApp(HTML_PATH)
+    try:
+        st, _h, body = app.handle_post(
+            "/api/dict/multisite",
+            {"X-Redcap-Token": app.token},
+            json.dumps({
+                "master_path": str(master_p),
+                "master_label": "Master",
+                "sites": [
+                    {"input_path": str(site1_p), "label": "Site 1"},
+                    {"input_path": str(site2_p), "label": "Site 2"},
+                ],
+            }).encode("utf-8"),
+        )
+        assert st == 200
+        assert json.loads(body)["variable_matrix"] == mx_py["variable_matrix"]
+
+        for fmt in ("html", "csv", "xlsx"):
+            st_r, _hr, br = app.handle_post(
+                "/api/dict/multisite/report",
+                {"X-Redcap-Token": app.token},
+                json.dumps({
+                    "master_path": str(master_p),
+                    "sites": [{"input_path": str(site1_p), "label": "Site 1"}],
+                    "format": fmt,
+                }).encode("utf-8"),
+            )
+            assert st_r == 200
+            dl_id = json.loads(br)["download_id"]
+            gst, _gh, graw = app.handle_get(f"/api/download/{dl_id}?token={app.token}")
+            assert gst == 200 and len(graw) > 50
+    finally:
+        app.cleanup()
+
+    # MCP diff_multisite_dictionaries
+    mx_html_out = td / "mcp_mx.html"
+    mx_xlsx_out = td / "mcp_mx.xlsx"
+    reqs = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}},
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "diff_multisite_dictionaries",
+                "arguments": {
+                    "master_path": str(master_p),
+                    "master_label": "Master",
+                    "sites": [
+                        {"path": str(site1_p), "label": "Site 1"},
+                        {"path": str(site2_p), "label": "Site 2"},
+                    ],
+                    "html_output_path": str(mx_html_out),
+                    "xlsx_output_path": str(mx_xlsx_out),
+                },
+            },
+        },
+    ]
+    mproc = subprocess.run(
+        [sys.executable, "-u", str(MCP_SCRIPT)],
+        input="\n".join(json.dumps(r) for r in reqs) + "\n",
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    mresps = [json.loads(ln) for ln in mproc.stdout.strip().splitlines()]
+    assert mresps[1]["result"]["isError"] is False
+    mpay = json.loads(mresps[1]["result"]["content"][0]["text"])
+    assert mpay["meta"]["site_count"] == 2
+    assert mx_html_out.is_file() and mx_xlsx_out.is_file()
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--require-live-socket", action="store_true")
@@ -839,6 +1081,7 @@ def main() -> int:
         test_http_endpoints(dict_a, dict_b, require_live_socket=args.require_live_socket)
         test_http_xml_upload(xml_a, xml_b)
         test_cli_and_mcp(dict_a, dict_b, td)
+        test_milestone4_deeper_xml_and_multisite(td)
 
     print("ALL DICT DIFF & PARITY TESTS PASSED (CSV + CDISC ODM XML + offline HTML/CSV + Python-vs-JS parity + HTTP + CLI + MCP)")
     return 0

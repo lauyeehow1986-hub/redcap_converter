@@ -17,11 +17,14 @@ Flatten any multi-line REDCap export (classic or longitudinal, raw or labeled he
 
 ## Bundled Assets
 
-- `scripts/redcap_flatten.py`: Zero-dependency Python 3 stdlib converter with interactive CMD field picker, CLI flags, wildcard checkbox selection (`var___*`), and JSON profile support.
-- `scripts/redcap_dict_diff.py`: Zero-dependency cross-database REDCap Data Dictionary CSV/TSV and CDISC ODM 1.3.1 Metadata XML diff engine, probable-rename matcher, broken-reference auditor, and offline HTML/CSV report generator.
-- `scripts/redcap_gui_server.py`: Zero-dependency loopback (`127.0.0.1`) HTTP server backing both Single-Line Conversion and Data Dictionary Diff in the Hybrid GUI.
-- `scripts/redcap_mcp_server.py`: Zero-dependency JSON-RPC 2.0 stdio MCP server exposing `inspect_redcap_csv`, `preview_singleline`, `convert_redcap_to_singleline`, `manage_conversion_profile`, and `diff_redcap_dictionaries`.
-- `scripts/test_redcap_flatten.py`, `scripts/test_gui_and_parity.py`, & `scripts/test_dict_diff_and_parity.py`: End-to-end converter, dictionary diff, MCP, offline-safety, Python-vs-JS parity, and live HTTP GUI server tests.
+- `scripts/redcap_flatten.py`: Zero-dependency Python 3 stdlib converter with interactive CMD field picker, CLI flags (`--dictionary`, `--decode-labels`, `--label-checkbox-headers`, `--exclude-phi`, `--unpivot`), wildcard checkbox selection (`var___*`), and JSON profile support.
+- `scripts/redcap_dict_diff.py`: Zero-dependency cross-database REDCap Data Dictionary CSV/TSV and CDISC ODM 1.3.1 Metadata XML diff engine (fields, matrix siblings, arms/events/repeats/surveys/alerts/DQ rules/reports/MLM languages), Multi-Site Matrix engine, probable-rename matcher, broken-reference auditor, and offline HTML/CSV report generator.
+- `scripts/redcap_migrate.py`: Zero-dependency cross-database MigrationPlan generator, crosswalk CSV exporter, standalone Python migration script generator, and direct CSV transformation engine.
+- `scripts/redcap_validate.py`: Zero-dependency pre-flight data validator checking choice codes, checkboxes, calendar dates/times, numeric/date bounds, emails, required/conditional fields, PHI identifier exposure, and XML event-form/repeat topology.
+- `scripts/redcap_xlsx.py`: Zero-dependency stdlib OpenXML (`.xlsx`) multi-sheet workbook builder (preserving leading-zero string IDs) for Single-Line, Diff, Validation, and Multi-Site exports.
+- `scripts/redcap_gui_server.py`: Zero-dependency loopback (`127.0.0.1`) HTTP server backing Single-Line Conversion, Unpivot, Dictionary Diff, Migration, Multi-Site Matrix, and Data Validator in the Hybrid GUI.
+- `scripts/redcap_mcp_server.py`: Zero-dependency JSON-RPC 2.0 stdio MCP server (`2.0.0`) exposing 10 tools: `inspect_redcap_csv`, `preview_singleline`, `convert_redcap_to_singleline`, `manage_conversion_profile`, `diff_redcap_dictionaries`, `generate_migration_crosswalk`, `apply_migration_crosswalk`, `validate_redcap_data`, `diff_multisite_dictionaries`, and `unpivot_singleline_to_redcap`.
+- `scripts/test_redcap_flatten.py`, `scripts/test_gui_and_parity.py`, `scripts/test_dict_diff_and_parity.py`, `scripts/test_migrate_and_validate.py`, & `scripts/test_xlsx_and_unpivot.py`: Full end-to-end unit, offline-safety, Python-vs-JS parity, `.xlsx` ZIP/XML, live HTTP, CLI, and MCP tests.
 - `assets/redcap_converter.html`: Self-contained Hybrid GUI (runs offline in browser with zero Python via `file://`, or automatically connects to `redcap_gui_server.py` when launched via `launch_gui.bat`).
 - `assets/launch_gui.bat`: Pure `cmd.exe` Hybrid GUI launcher supporting drag-and-drop CSV files, portable `.\py\python.exe`, and automatic fallback to `redcap_converter.html` when Python is absent.
 - `assets/run_converter.bat`: Pure `cmd.exe` CLI launcher supporting drag-and-drop CSV files and portable embeddable Python (`.\py\python.exe`).
@@ -57,10 +60,10 @@ Flatten any multi-line REDCap export (classic or longitudinal, raw or labeled he
 5. Save a reusable JSON profile for recurring exports.
    - Call `manage_conversion_profile(action="save", ...)`, click **Save Profile (.json)** in the Hybrid GUI, or answer `y` at the end of interactive CMD mode so future exports run cleanly across GUI, CLI (`--profile study.profile.json`), and MCP.
 
-6. Compare REDCap Data Dictionaries across databases when needed.
-   - Via Hybrid GUI: switch to the **Data Dictionary Diff** tab to compare UI 18-column CSV, API snake_case CSV, or REDCap Metadata-Only XML (`xml_vs_xml`, `csv_vs_xml`, `csv_vs_csv`), review field and project-level changes (arms, events, event-form designations, repeating instruments/events, surveys, missing data codes), inspect probable renames and broken references, and download offline HTML or CSV audit reports.
-   - Via MCP: call `diff_redcap_dictionaries(dict_a_path="...", dict_b_path="...", html_output_path="...", csv_output_path="...")`.
-   - Via CLI: run `python scripts/redcap_dict_diff.py dict_a.csv dict_b.csv --html-out report.html --csv-out diff.csv` (or pass `.xml` files directly).
+6. Compare REDCap Data Dictionaries, build Migrations, and Validate Data when needed.
+   - Via Hybrid GUI: switch to **Data Dictionary Diff** (2-Way Diff + Migration Crosswalk/Script + Multi-Site Matrix) or **Data Validator** tabs, or use Converter **Unpivot Wide -> Long** and `.xlsx` export.
+   - Via MCP: call `diff_redcap_dictionaries`, `generate_migration_crosswalk`, `apply_migration_crosswalk`, `validate_redcap_data`, `diff_multisite_dictionaries`, or `unpivot_singleline_to_redcap` (all support `.xlsx` outputs).
+   - Via CLI: run `python scripts/redcap_dict_diff.py ...`, `python scripts/redcap_migrate.py ...`, `python scripts/redcap_validate.py ...`, or `python scripts/redcap_flatten.py ... --unpivot`.
 
 ## Gotchas
 
