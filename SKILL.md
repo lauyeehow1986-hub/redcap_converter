@@ -42,6 +42,7 @@ Flatten any multi-line REDCap export (classic or longitudinal, raw or labeled he
    - `first`, `last`, `count`, `min`, `max`, `sum`, `mean`: Produces a single summary value per record.
    - `auto`: Keeps static fields as one column and pivots multi-line fields wide.
    - Checkbox groups support wildcards such as `symptoms___*`.
+   - Column grouping (`column_order="field"` vs `column_order="event"`, or CLI `--column-order event`, or GUI **Output Column Grouping**): choose whether wide columns stay grouped per field (`field__ev1, field__ev2`) or place all fields for Event 1 first, then Event 2 on a single row.
 
 3. Preview before writing the full file.
    - Via MCP: call `preview_singleline` with `preview_limit=5` to verify output columns and sample values.

@@ -217,6 +217,17 @@ def test_python_vs_js_parity(td: Path) -> None:
                 "sep": " || ",
             },
         },
+        {
+            "name": "event_first_column_order",
+            "path": str(mixed_csv),
+            "filename": mixed_csv.name,
+            "convert_opts": {
+                "fields": ["age", "med_name", "med_dose_mg", "bp_sys", "symp___*", "notes"],
+                "default_mode": "wide",
+                "field_modes": {"bp_sys": "max"},
+                "column_order": "event",
+            },
+        },
     ]
 
     js_results = _run_js_batch(engine_js, cases, td)
@@ -241,9 +252,10 @@ def test_python_vs_js_parity(td: Path) -> None:
             tag_instance=opts.get("tag_instance", False),
             filter_events=opts.get("filter_events"),
             filter_instruments=opts.get("filter_instruments"),
+            column_order=opts.get("column_order", "field"),
         )
         js_conv = js_res["convert"]
-        for key in ("input_rows", "output_rows", "unique_records_total", "output_column_count", "output_columns", "resolved_modes"):
+        for key in ("input_rows", "output_rows", "unique_records_total", "output_column_count", "output_columns", "resolved_modes", "column_order"):
             assert py_res[key] == js_conv[key], f"[{c['name']}] convert mismatch on {key}: {py_res[key]} != {js_conv[key]}"
 
         py_bytes = py_out_path.read_bytes()
@@ -320,6 +332,38 @@ def test_gui_app_routes(td: Path) -> None:
             "med_name__baseline_arm_1_medications_i2",
             "med_name__baseline_arm_1_medications_i3",
             "med_name__baseline_arm_1_medications_i10",
+        ]
+
+        # 6b. POST /api/preview with column_order="event"
+        st_prev_ev, _hdrs, raw_prev_ev = app.handle_post(
+            "/api/preview",
+            {"X-Redcap-Token": token},
+            json.dumps({
+                "file_key": file_key,
+                "fields": ["age", "med_name", "med_dose_mg", "bp_sys"],
+                "default_mode": "wide",
+                "column_order": "event",
+                "preview_limit": 5,
+            }).encode("utf-8"),
+        )
+        assert st_prev_ev == 200
+        prev_ev_res = json.loads(raw_prev_ev.decode("utf-8"))
+        assert prev_ev_res["column_order"] == "event"
+        assert prev_ev_res["output_columns"] == [
+            "study_id",
+            "redcap_data_access_group",
+            "age",
+            "bp_sys__baseline_arm_1",
+            "med_name__baseline_arm_1_medications_i1",
+            "med_dose_mg__baseline_arm_1_medications_i1",
+            "med_name__baseline_arm_1_medications_i2",
+            "med_dose_mg__baseline_arm_1_medications_i2",
+            "med_name__baseline_arm_1_medications_i3",
+            "med_dose_mg__baseline_arm_1_medications_i3",
+            "med_name__baseline_arm_1_medications_i10",
+            "med_dose_mg__baseline_arm_1_medications_i10",
+            "bp_sys__unsched_arm_1_i1",
+            "bp_sys__unsched_arm_1_i2",
         ]
 
         # 7. POST /api/convert (download mode) + GET /api/download
@@ -464,10 +508,11 @@ def test_live_http_server(td: Path, require_live_socket: bool = False) -> bool:
                 "default_mode": "wide",
                 "field_modes": {"med_name": "join", "med_dose_mg": "sum"},
                 "sep": " | ",
+                "column_order": "event",
                 "download": True,
             },
         )
-        assert st_conv == 200 and conv_res["output_rows"] == 2
+        assert st_conv == 200 and conv_res["output_rows"] == 2 and conv_res["column_order"] == "event"
         dl_id = conv_res["download_id"]
         with opener.open(base_url + f"api/download/{dl_id}?token={token}", timeout=5) as resp:
             assert resp.status == 200

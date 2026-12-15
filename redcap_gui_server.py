@@ -27,7 +27,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from redcap_flatten import VALID_MODES, convert_redcap, inspect_redcap  # noqa: E402
+from redcap_flatten import VALID_COLUMN_ORDERS, VALID_MODES, convert_redcap, inspect_redcap  # noqa: E402
 
 
 def _locate_html_path() -> Path:
@@ -250,6 +250,9 @@ class RedcapGuiApp:
                 default_mode = str(body.get("default_mode") or "wide")
                 if default_mode not in VALID_MODES:
                     raise ValueError(f"Invalid default_mode '{default_mode}'")
+                column_order = str(body.get("column_order") or "field")
+                if column_order not in VALID_COLUMN_ORDERS:
+                    raise ValueError(f"Invalid column_order '{column_order}'")
                 res = convert_redcap(
                     input_path=target,
                     output_path=None,
@@ -263,6 +266,7 @@ class RedcapGuiApp:
                     filter_events=body.get("filter_events") or None,
                     filter_instruments=body.get("filter_instruments") or None,
                     preview_limit=int(body.get("preview_limit", 5)),
+                    column_order=column_order,
                 )
                 return self._json_response(200, res)
 
@@ -271,6 +275,9 @@ class RedcapGuiApp:
                 default_mode = str(body.get("default_mode") or "wide")
                 if default_mode not in VALID_MODES:
                     raise ValueError(f"Invalid default_mode '{default_mode}'")
+                column_order = str(body.get("column_order") or "field")
+                if column_order not in VALID_COLUMN_ORDERS:
+                    raise ValueError(f"Invalid column_order '{column_order}'")
                 fmt = str(body.get("format") or "csv").lower()
                 raw_out_path = str(body.get("output_path") or "").strip()
                 wants_download = bool(body.get("download", not bool(raw_out_path)))
@@ -298,6 +305,7 @@ class RedcapGuiApp:
                     tag_instance=bool(body.get("tag_instance", False)),
                     filter_events=body.get("filter_events") or None,
                     filter_instruments=body.get("filter_instruments") or None,
+                    column_order=column_order,
                 )
                 if dl_id:
                     with self.lock:

@@ -35,6 +35,7 @@ SYS_DAG_COLS = {"redcap_data_access_group", "data access group"}
 SYS_SURVEY_COLS = {"redcap_survey_identifier", "survey identifier"}
 
 VALID_MODES = {"auto", "wide", "join", "unique", "first", "last", "count", "min", "max", "sum", "mean"}
+VALID_COLUMN_ORDERS = {"field", "event"}
 
 
 def _open_text(path: str | Path):
@@ -84,6 +85,16 @@ def _parse_int_safe(val: str) -> tuple[int, str]:
     if s.isdigit():
         return (0, f"{int(s):09d}")
     return (1, s)
+
+
+def _instance_sort_key(rn: str) -> tuple[int, int, str]:
+    """Sort non-repeating rows (empty instance) first, then numeric instances naturally."""
+    s = rn.strip()
+    if not s:
+        return (0, 0, "")
+    if s.isdigit():
+        return (1, 0, f"{int(s):09d}")
+    return (1, 1, s)
 
 
 def _slug(text: str) -> str:
@@ -282,10 +293,13 @@ def convert_redcap(
     filter_instruments: list[str] | None = None,
     delimiter: str | None = None,
     preview_limit: int | None = None,
+    column_order: str = "field",
 ) -> dict[str, Any]:
     """Flatten a multi-line REDCap export into one line per record."""
     if default_mode not in VALID_MODES:
         raise ValueError(f"Invalid default_mode '{default_mode}'. Choose from {sorted(VALID_MODES)}")
+    if column_order not in VALID_COLUMN_ORDERS:
+        raise ValueError(f"Invalid column_order '{column_order}'. Choose from {sorted(VALID_COLUMN_ORDERS)}")
 
     headers, rows, delim = _read_rows(input_path, delimiter)
     rec_col = id_col if (id_col and id_col in headers) else headers[0]
@@ -359,6 +373,8 @@ def convert_redcap(
     # Track max values per record and all observed slots per field
     field_max_count: dict[str, int] = {f: 0 for f in selected}
     field_slots: dict[str, dict[str, tuple]] = {f: {} for f in selected}
+    field_slot_meta: dict[str, dict[str, tuple[int, str, tuple[int, int, str]]]] = {f: {} for f in selected}
+    field_events: dict[str, set[str]] = {f: set() for f in selected}
 
     for row_idx, row in enumerate(rows):
         rid = row.get(rec_col, "").strip()
@@ -379,7 +395,9 @@ def convert_redcap(
             continue
 
         slot = _build_slot_key(ev, ri, rn, has_multi_events)
-        skey = (event_order.get(ev, 999999), ri, _parse_int_safe(rn), row_idx)
+        ev_rank = event_order.get(ev, 999999)
+        skey = (ev_rank, ri, _parse_int_safe(rn), row_idx)
+        col_gkey = (ev_rank, ri, _instance_sort_key(rn))
 
         for f in selected:
             val = row.get(f, "").strip()
@@ -388,8 +406,11 @@ def convert_redcap(
                 lst.append((skey, slot, val))
                 if len(lst) > field_max_count[f]:
                     field_max_count[f] = len(lst)
+                if ev:
+                    field_events[f].add(ev)
                 if slot not in field_slots[f] or skey < field_slots[f][slot]:
                     field_slots[f][slot] = skey
+                    field_slot_meta[f][slot] = col_gkey
 
     # Build output schema
     out_headers: list[str] = [rec_col]
@@ -398,8 +419,9 @@ def convert_redcap(
 
     resolved_modes: dict[str, str] = {}
     wide_cols_map: dict[str, list[tuple[str, str]]] = {}  # field -> [(slot, col_name)]
+    col_entries: list[tuple[tuple[int, str, tuple[int, int, str], int], str]] = []
 
-    for f in selected:
+    for field_idx, f in enumerate(selected):
         m = fmodes.get(f, default_mode)
         is_multi = field_max_count[f] > 1 or len(field_slots[f]) > 1
         if m == "auto":
@@ -412,18 +434,28 @@ def convert_redcap(
             for s in ordered_slots:
                 col_name = f"{f}__{s}" if s != "base" else f
                 pairs.append((s, col_name))
-                out_headers.append(col_name)
+                gkey = field_slot_meta[f][s]
+                col_entries.append(((*gkey, field_idx), col_name))
             wide_cols_map[f] = pairs
         else:
-            out_headers.append(f)
+            if not field_slot_meta[f]:
+                gkey = (999999, "", (0, 0, ""))
+            elif len(field_events[f]) > 1:
+                gkey = (999998, "", (0, 0, ""))
+            else:
+                gkey = min(field_slot_meta[f].values())
+            col_entries.append(((*gkey, field_idx), f))
+
+    if column_order == "event":
+        col_entries.sort(key=lambda item: item[0])
+    out_headers.extend(col_name for _, col_name in col_entries)
 
     # Assemble single-line rows
     out_rows: list[dict[str, str]] = []
     for rid in target_records:
-        out_row: dict[str, str] = OrderedDict()
-        out_row[rec_col] = rid
+        row_vals: dict[str, str] = {rec_col: rid}
         if include_dag and dag_col and dag_map:
-            out_row[dag_col] = dag_map.get(rid, "")
+            row_vals[dag_col] = dag_map.get(rid, "")
 
         for f in selected:
             items_raw = sorted(rec_data[rid][f], key=lambda x: x[0])
@@ -433,15 +465,15 @@ def convert_redcap(
                 for _, slot, val in items_raw:
                     slot_vals.setdefault(slot, []).append(val)
                 for slot, col_name in wide_cols_map[f]:
-                    out_row[col_name] = sep.join(slot_vals.get(slot, []))
+                    row_vals[col_name] = sep.join(slot_vals.get(slot, []))
             else:
-                out_row[f] = _aggregate_values(
+                row_vals[f] = _aggregate_values(
                     [(slot, val) for _, slot, val in items_raw],
                     mode="first" if m == "wide" else m,
                     sep=sep,
                     tag_instance=tag_instance,
                 )
-        out_rows.append(out_row)
+        out_rows.append(OrderedDict((h, row_vals.get(h, "")) for h in out_headers))
 
     written_path = None
     if output_path is not None:
@@ -463,6 +495,7 @@ def convert_redcap(
         "output_column_count": len(out_headers),
         "output_columns": out_headers,
         "resolved_modes": resolved_modes,
+        "column_order": column_order,
         "preview_rows": out_rows[:10] if preview_limit is not None else out_rows[:3],
     }
 
@@ -550,6 +583,12 @@ def run_interactive(input_path: str) -> int:
     if default_mode not in VALID_MODES:
         default_mode = "wide"
 
+    column_order = "field"
+    if default_mode in ("wide", "auto") or any(v in ("wide", "auto") for v in overrides.values()):
+        col_choice = input(" Column order [field/event] (default: field): ").strip().lower() or "field"
+        if col_choice in VALID_COLUMN_ORDERS:
+            column_order = col_choice
+
     sep = "; "
     tag_inst = False
     if default_mode in ("join", "unique") or any(v in ("join", "unique") for v in overrides.values()):
@@ -567,6 +606,7 @@ def run_interactive(input_path: str) -> int:
         field_modes=overrides,
         sep=sep,
         tag_instance=tag_inst,
+        column_order=column_order,
     )
     print("-" * 68)
     print(f" DONE! {res['input_rows']} rows -> {res['output_rows']} single-line records ({res['output_column_count']} columns)")
@@ -581,6 +621,7 @@ def run_interactive(input_path: str) -> int:
             "field_modes": overrides,
             "sep": sep,
             "tag_instance": tag_inst,
+            "column_order": column_order,
         }
         Path(prof_path).write_text(json.dumps(profile, indent=2), encoding="utf-8")
         print(f" Profile saved: {prof_path}")
@@ -593,6 +634,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("-o", "--output", help="Output single-line CSV/TSV path")
     ap.add_argument("-f", "--fields", help="Comma-separated fields (supports * wildcards and field:mode overrides)")
     ap.add_argument("-m", "--mode", default="wide", choices=sorted(VALID_MODES), help="Default collapse mode (default: wide)")
+    ap.add_argument(
+        "--column-order",
+        choices=sorted(VALID_COLUMN_ORDERS),
+        default=None,
+        help="Order wide columns by 'field' (default) or by REDCap 'event' / instance",
+    )
     ap.add_argument("--id-col", help="Override record ID column name (default: column 1)")
     ap.add_argument("--sep", default="; ", help="Join separator (default: '; ')")
     ap.add_argument("--tag-instance", action="store_true", help="Prefix joined values with [slot]")
@@ -621,6 +668,7 @@ def main(argv: list[str] | None = None) -> int:
     default_mode = args.mode
     sep = args.sep
     tag_inst = args.tag_instance
+    column_order = "field"
 
     if args.profile:
         prof = json.loads(Path(args.profile).read_text(encoding="utf-8"))
@@ -629,6 +677,10 @@ def main(argv: list[str] | None = None) -> int:
         field_modes.update(prof.get("field_modes", {}))
         sep = prof.get("sep", sep)
         tag_inst = prof.get("tag_instance", tag_inst)
+        column_order = prof.get("column_order", column_order)
+
+    if args.column_order:
+        column_order = args.column_order
 
     if args.fields:
         fields_list = []
@@ -656,6 +708,7 @@ def main(argv: list[str] | None = None) -> int:
         tag_instance=tag_inst,
         filter_events=[e.strip() for e in args.events.split(",")] if args.events else None,
         filter_instruments=[i.strip() for i in args.instruments.split(",")] if args.instruments else None,
+        column_order=column_order,
     )
     print(json.dumps(res, indent=2))
     return 0

@@ -18,7 +18,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from redcap_flatten import VALID_MODES, convert_redcap, inspect_redcap  # noqa: E402
+from redcap_flatten import VALID_COLUMN_ORDERS, VALID_MODES, convert_redcap, inspect_redcap  # noqa: E402
 
 SERVER_NAME = "redcap-singleline-mcp"
 SERVER_VERSION = "1.0.0"
@@ -69,6 +69,12 @@ TOOLS: list[dict[str, Any]] = [
                 },
                 "sep": {"type": "string", "default": "; ", "description": "Separator for join/unique modes"},
                 "tag_instance": {"type": "boolean", "default": False, "description": "Prefix joined values with [slot]"},
+                "column_order": {
+                    "type": "string",
+                    "enum": sorted(VALID_COLUMN_ORDERS),
+                    "default": "field",
+                    "description": "Order wide output columns by 'field' (all events per field) or 'event' (all fields per REDCap event/instance)",
+                },
                 "filter_events": {"type": "array", "items": {"type": "string"}},
                 "filter_instruments": {"type": "array", "items": {"type": "string"}},
                 "preview_limit": {"type": "integer", "default": 5, "description": "Max records to preview"},
@@ -104,6 +110,12 @@ TOOLS: list[dict[str, Any]] = [
                 "id_col": {"type": "string"},
                 "sep": {"type": "string", "default": "; "},
                 "tag_instance": {"type": "boolean", "default": False},
+                "column_order": {
+                    "type": "string",
+                    "enum": sorted(VALID_COLUMN_ORDERS),
+                    "default": "field",
+                    "description": "Order wide output columns by 'field' (all events per field) or 'event' (all fields per REDCap event/instance)",
+                },
                 "filter_events": {"type": "array", "items": {"type": "string"}},
                 "filter_instruments": {"type": "array", "items": {"type": "string"}},
                 "profile_path": {"type": "string", "description": "Optional JSON profile to load settings from"},
@@ -146,6 +158,7 @@ def _dispatch_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             filter_events=args.get("filter_events"),
             filter_instruments=args.get("filter_instruments"),
             preview_limit=int(args.get("preview_limit", 5)),
+            column_order=args.get("column_order", "field"),
         )
 
     if name == "convert_redcap_to_singleline":
@@ -154,6 +167,7 @@ def _dispatch_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
         field_modes = dict(args.get("field_modes") or {})
         sep = args.get("sep", "; ")
         tag_instance = bool(args.get("tag_instance", False))
+        column_order = args.get("column_order", "field")
         if args.get("profile_path"):
             prof = json.loads(Path(args["profile_path"]).read_text(encoding="utf-8"))
             fields = fields or prof.get("fields")
@@ -163,6 +177,7 @@ def _dispatch_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             field_modes = merged
             sep = args.get("sep", prof.get("sep", "; "))
             tag_instance = bool(args.get("tag_instance", prof.get("tag_instance", False)))
+            column_order = args.get("column_order", prof.get("column_order", "field"))
         return convert_redcap(
             input_path=args["input_path"],
             output_path=args["output_path"],
@@ -174,6 +189,7 @@ def _dispatch_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             tag_instance=tag_instance,
             filter_events=args.get("filter_events"),
             filter_instruments=args.get("filter_instruments"),
+            column_order=column_order,
         )
 
     if name == "manage_conversion_profile":

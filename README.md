@@ -23,6 +23,7 @@ Flatten any multi-line REDCap CSV/TSV export (classic or longitudinal, raw or la
 - Drag-and-drop CSV/TSV inspection (and direct local path input in Python mode for 100 MB+ exports)
 - Search by field name or `*` wildcard, filter by field type (`STATIC`, `REP-INST`, `REP-EVT`, `LONG`), instrument, or event
 - Shift+Click range selection, one-click `prefix___*` checkbox group buttons, and per-field or bulk collapse mode overrides
+- **Output Column Grouping:** Group wide columns **By Field** (`field__ev1, field__ev2, ...`) or **By REDCap Event / Instance** (`--column-order event`: all Event 1 fields first, then Event 2 on a single row)
 - Live 5 / 10 / 20-record single-line preview table and row-integrity verification (`output_rows == unique_records_total`)
 - Save/load `.profile.json` configurations interoperable with the CLI and Antigravity MCP server
 
@@ -32,6 +33,7 @@ Flatten any multi-line REDCap CSV/TSV export (classic or longitudinal, raw or la
   ```cmd
   run_converter.bat export.csv --profile study.profile.json
   run_converter.bat export.csv -f "age,med_name:join,med_dose_mg:sum,symp___*" -o out_singleline.csv
+  run_converter.bat export.csv -m wide --column-order event -o out_by_event.csv
   ```
 
 ### 3. Antigravity IDE Skill & MCP Server

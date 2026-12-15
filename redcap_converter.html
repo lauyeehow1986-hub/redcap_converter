@@ -579,6 +579,15 @@
       </div>
 
       <div class="field-group">
+        <label for="column-order-select">Output Column Grouping</label>
+        <select id="column-order-select" style="width:100%;">
+          <option value="field" selected>By Field (field__ev1, field__ev2, next_field__ev1...)</option>
+          <option value="event">By REDCap Event / Instance (all Event 1 fields, then Event 2...)</option>
+        </select>
+        <div class="help">Group all fields from Event 1 first, then Event 2 on a single row.</div>
+      </div>
+
+      <div class="field-group">
         <label for="sep-input">Join Separator</label>
         <input id="sep-input" type="text" class="input mono" style="width:100%;" value="; ">
         <div class="help">Used by <code>join</code>, <code>unique</code>, and rare same-slot collisions in <code>wide</code>.</div>
@@ -686,6 +695,8 @@
     "auto", "wide", "join", "unique", "first", "last", "count", "min", "max", "sum", "mean"
   ];
   const VALID_MODE_SET = new Set(VALID_MODES);
+  const VALID_COLUMN_ORDERS = ["field", "event"];
+  const VALID_COLUMN_ORDER_SET = new Set(VALID_COLUMN_ORDERS);
 
   function compareCodePoints(a, b) {
     if (a < b) return -1;
@@ -908,6 +919,16 @@
     return [1, s];
   }
 
+  function instanceSortKey(rn) {
+    const s = rn.trim();
+    if (!s) return [0, 0, ""];
+    if (/^\d+$/.test(s)) {
+      const stripped = s.replace(/^0+/, "") || "0";
+      return [1, 0, stripped.padStart(9, "0")];
+    }
+    return [1, 1, s];
+  }
+
   function slug(text) {
     const s = text.trim().replace(/[^A-Za-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
     return s || "x";
@@ -927,6 +948,17 @@
     if (cmpRi !== 0) return cmpRi;
     if (a[2][0] !== b[2][0]) return a[2][0] - b[2][0];
     const cmpRn = compareCodePoints(a[2][1], b[2][1]);
+    if (cmpRn !== 0) return cmpRn;
+    return a[3] - b[3];
+  }
+
+  function compareColGroupKeys(a, b) {
+    if (a[0] !== b[0]) return a[0] - b[0];
+    const cmpRi = compareCodePoints(a[1], b[1]);
+    if (cmpRi !== 0) return cmpRi;
+    if (a[2][0] !== b[2][0]) return a[2][0] - b[2][0];
+    if (a[2][1] !== b[2][1]) return a[2][1] - b[2][1];
+    const cmpRn = compareCodePoints(a[2][2], b[2][2]);
     if (cmpRn !== 0) return cmpRn;
     return a[3] - b[3];
   }
@@ -1152,6 +1184,10 @@
     if (!VALID_MODE_SET.has(defaultMode)) {
       throw new Error("Invalid default_mode '" + defaultMode + "'.");
     }
+    const columnOrder = o.column_order || "field";
+    if (!VALID_COLUMN_ORDER_SET.has(columnOrder)) {
+      throw new Error("Invalid column_order '" + columnOrder + "'.");
+    }
 
     const delim = o.delimiter || detectDelimiter(text, o.filename);
     const { headers, rows } = parseDelimited(text, delim);
@@ -1253,9 +1289,13 @@
 
     const fieldMaxCount = Object.create(null);
     const fieldSlots = Object.create(null);
+    const fieldSlotMeta = Object.create(null);
+    const fieldEvents = Object.create(null);
     for (const f of selected) {
       fieldMaxCount[f] = 0;
       fieldSlots[f] = Object.create(null);
+      fieldSlotMeta[f] = Object.create(null);
+      fieldEvents[f] = new Set();
     }
 
     for (let rowIdx = 0; rowIdx < rows.length; rowIdx += 1) {
@@ -1276,12 +1316,14 @@
       if (instFilter !== null && !instFilter.has(ri.toLowerCase())) continue;
 
       const slot = buildSlotKey(ev, ri, rn, hasMultiEvents);
+      const evRank = ev in eventOrder ? eventOrder[ev] : 999999;
       const skey = [
-        ev in eventOrder ? eventOrder[ev] : 999999,
+        evRank,
         ri,
         parseIntSafe(rn),
         rowIdx,
       ];
+      const colGkey = [evRank, ri, instanceSortKey(rn)];
 
       for (const f of selected) {
         const val = (row[f] || "").trim();
@@ -1289,8 +1331,10 @@
           const lst = recData[rid][f];
           lst.push([skey, slot, val]);
           if (lst.length > fieldMaxCount[f]) fieldMaxCount[f] = lst.length;
+          if (ev) fieldEvents[f].add(ev);
           if (!(slot in fieldSlots[f]) || compareSortKeys(skey, fieldSlots[f][slot]) < 0) {
             fieldSlots[f][slot] = skey;
+            fieldSlotMeta[f][slot] = colGkey;
           }
         }
       }
@@ -1302,8 +1346,10 @@
 
     const resolvedModes = Object.create(null);
     const wideColsMap = Object.create(null);
+    const colEntries = [];
 
-    for (const f of selected) {
+    for (let fieldIdx = 0; fieldIdx < selected.length; fieldIdx += 1) {
+      const f = selected[fieldIdx];
       let m = f in fmodes ? fmodes[f] : defaultMode;
       const slotKeys = Object.keys(fieldSlots[f]);
       const isMulti = fieldMaxCount[f] > 1 || slotKeys.length > 1;
@@ -1318,19 +1364,41 @@
         for (const s of orderedSlots) {
           const colName = s !== "base" ? f + "__" + s : f;
           pairs.push([s, colName]);
-          outHeaders.push(colName);
+          const gkey = fieldSlotMeta[f][s];
+          colEntries.push([[gkey[0], gkey[1], gkey[2], fieldIdx], colName]);
         }
         wideColsMap[f] = pairs;
       } else {
-        outHeaders.push(f);
+        const metaEntries = Object.values(fieldSlotMeta[f]);
+        let gkey;
+        if (metaEntries.length === 0) {
+          gkey = [999999, "", [0, 0, ""]];
+        } else if (fieldEvents[f].size > 1) {
+          gkey = [999998, "", [0, 0, ""]];
+        } else {
+          gkey = metaEntries[0];
+          for (let mi = 1; mi < metaEntries.length; mi += 1) {
+            if (compareColGroupKeys([metaEntries[mi][0], metaEntries[mi][1], metaEntries[mi][2], 0], [gkey[0], gkey[1], gkey[2], 0]) < 0) {
+              gkey = metaEntries[mi];
+            }
+          }
+        }
+        colEntries.push([[gkey[0], gkey[1], gkey[2], fieldIdx], f]);
       }
+    }
+
+    if (columnOrder === "event") {
+      colEntries.sort((a, b) => compareColGroupKeys(a[0], b[0]));
+    }
+    for (const [, colName] of colEntries) {
+      outHeaders.push(colName);
     }
 
     const outRows = [];
     for (const rid of targetRecords) {
-      const outRow = Object.create(null);
-      outRow[recCol] = rid;
-      if (hasDagOut) outRow[dagCol] = dagMap[rid] || "";
+      const rowVals = Object.create(null);
+      rowVals[recCol] = rid;
+      if (hasDagOut) rowVals[dagCol] = dagMap[rid] || "";
 
       for (const f of selected) {
         const itemsRaw = recData[rid][f].slice().sort((a, b) => compareSortKeys(a[0], b[0]));
@@ -1342,16 +1410,20 @@
             slotVals[slot].push(val);
           }
           for (const [slot, colName] of wideColsMap[f]) {
-            outRow[colName] = (slotVals[slot] || []).join(sep);
+            rowVals[colName] = (slotVals[slot] || []).join(sep);
           }
         } else {
-          outRow[f] = aggregateValues(
+          rowVals[f] = aggregateValues(
             itemsRaw.map(([, slot, val]) => [slot, val]),
             m === "wide" ? "first" : m,
             sep,
             tagInstance
           );
         }
+      }
+      const outRow = Object.create(null);
+      for (const h of outHeaders) {
+        outRow[h] = h in rowVals ? rowVals[h] : "";
       }
       outRows.push(outRow);
     }
@@ -1365,6 +1437,7 @@
       output_column_count: outHeaders.length,
       output_columns: outHeaders,
       resolved_modes: resolvedModes,
+      column_order: columnOrder,
       preview_rows: outRows.slice(0, previewLimit !== null ? 10 : 3),
       all_rows: outRows,
     };
@@ -1390,6 +1463,7 @@
 
   root.RedcapEngine = {
     VALID_MODES,
+    VALID_COLUMN_ORDERS,
     decodeBytes,
     detectDelimiter,
     parseDelimited,
@@ -1801,6 +1875,7 @@ window.__REDCAP_SERVER__ = null;
       include_dag: el("chk-include-dag").checked,
       sep: el("sep-input").value,
       tag_instance: el("chk-tag-instance").checked,
+      column_order: el("column-order-select").value,
       filter_events: filterEvents.length > 0 ? filterEvents : null,
       filter_instruments: filterInsts.length > 0 ? filterInsts : null,
     };
@@ -1938,6 +2013,7 @@ window.__REDCAP_SERVER__ = null;
       field_modes: opts.field_modes,
       sep: opts.sep,
       tag_instance: opts.tag_instance,
+      column_order: opts.column_order,
       id_col: opts.id_col,
       include_dag: opts.include_dag,
       filter_events: opts.filter_events,
@@ -1960,6 +2036,9 @@ window.__REDCAP_SERVER__ = null;
     if (!prof || typeof prof !== "object") throw new Error("Invalid profile JSON.");
     if (prof.default_mode && window.RedcapEngine.VALID_MODES.includes(prof.default_mode)) {
       el("default-mode-select").value = prof.default_mode;
+    }
+    if (prof.column_order && window.RedcapEngine.VALID_COLUMN_ORDERS.includes(prof.column_order)) {
+      el("column-order-select").value = prof.column_order;
     }
     if (typeof prof.sep === "string") el("sep-input").value = prof.sep;
     if (typeof prof.tag_instance === "boolean") el("chk-tag-instance").checked = prof.tag_instance;

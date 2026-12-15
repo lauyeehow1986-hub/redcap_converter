@@ -8,8 +8,9 @@ Quick Start (Visual GUI - No CLI Needed):
     and automatically falls back to opening redcap_converter.html if Python is absent.
   - Option B (Zero-Install Offline HTML): Double-click redcap_converter.html directly in
     Edge/Chrome on any locked-down PC (zero Python, zero scripts, 100% offline in memory).
-  - Visually search/filter fields, pick per-field collapse modes, preview 5-20 rows, and
-    save/load .profile.json files compatible with the CLI and MCP server.
+  - Visually search/filter fields, pick per-field collapse modes, choose Output Column
+    Grouping (by field or all fields on Event 1 first then Event 2), preview 5-20 rows,
+    and save/load .profile.json files compatible with the CLI and MCP server.
 
 Quick Start (Interactive CMD Field Picker):
   1. Unzip this folder anywhere (e.g. C:\Tools\redcap-singleline\).

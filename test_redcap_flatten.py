@@ -129,6 +129,40 @@ def test_converter_and_mcp() -> None:
             "med_name__baseline_arm_1_medications_i10",
         ], f"Unexpected columns: {res_wide['output_columns']}"
 
+        # 3b. Event-first column ordering test (all Event 1 fields/instances, then Event 2)
+        res_ev_order = convert_redcap(
+            input_path=mixed_csv,
+            output_path=td / "event_order_out.csv",
+            fields=["age", "med_name", "med_dose_mg", "bp_sys", "symp___*"],
+            default_mode="wide",
+            column_order="event",
+        )
+        assert res_ev_order["column_order"] == "event"
+        assert res_ev_order["output_columns"] == [
+            "study_id",
+            "redcap_data_access_group",
+            "age",
+            "bp_sys__baseline_arm_1",
+            "symp___1",
+            "symp___2",
+            "med_name__baseline_arm_1_medications_i1",
+            "med_dose_mg__baseline_arm_1_medications_i1",
+            "med_name__baseline_arm_1_medications_i2",
+            "med_dose_mg__baseline_arm_1_medications_i2",
+            "med_name__baseline_arm_1_medications_i10",
+            "med_dose_mg__baseline_arm_1_medications_i10",
+            "bp_sys__unsched_arm_1_i1",
+            "bp_sys__unsched_arm_1_i2",
+        ], f"Unexpected event-order columns: {res_ev_order['output_columns']}"
+        with open(td / "event_order_out.csv", "r", encoding="utf-8-sig", newline="") as fh:
+            erows = list(csv.DictReader(fh))
+        assert len(erows) == 2
+        assert erows[0]["age"] == "54"
+        assert erows[0]["bp_sys__baseline_arm_1"] == "128"
+        assert erows[0]["med_name__baseline_arm_1_medications_i1"] == "Aspirin"
+        assert erows[0]["med_dose_mg__baseline_arm_1_medications_i2"] == "500"
+        assert erows[0]["bp_sys__unsched_arm_1_i2"] == "136"
+
         # 4. Labeled classic REDCap test
         res_lbl = convert_redcap(
             input_path=labeled_csv,
@@ -170,6 +204,21 @@ def test_converter_and_mcp() -> None:
                     },
                 },
             },
+            {
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": {
+                    "name": "preview_singleline",
+                    "arguments": {
+                        "input_path": str(mixed_csv),
+                        "fields": ["age", "med_name", "bp_sys"],
+                        "default_mode": "wide",
+                        "column_order": "event",
+                        "preview_limit": 2,
+                    },
+                },
+            },
         ]
         payload = "\n".join(json.dumps(r) for r in requests) + "\n"
         proc = subprocess.run(
@@ -180,7 +229,7 @@ def test_converter_and_mcp() -> None:
             check=True,
         )
         responses = [json.loads(line) for line in proc.stdout.strip().splitlines()]
-        assert len(responses) == 4, f"Expected 4 responses, got {len(responses)}"
+        assert len(responses) == 5, f"Expected 5 responses, got {len(responses)}"
         assert responses[0]["result"]["serverInfo"]["name"] == "redcap-singleline-mcp"
         tool_names = [t["name"] for t in responses[1]["result"]["tools"]]
         assert set(tool_names) == {
@@ -194,6 +243,19 @@ def test_converter_and_mcp() -> None:
         conv_payload = json.loads(responses[3]["result"]["content"][0]["text"])
         assert conv_payload["output_rows"] == 2
         assert Path(td / "mcp_out.csv").exists()
+        ev_preview_payload = json.loads(responses[4]["result"]["content"][0]["text"])
+        assert ev_preview_payload["column_order"] == "event"
+        assert ev_preview_payload["output_columns"] == [
+            "study_id",
+            "redcap_data_access_group",
+            "age",
+            "bp_sys__baseline_arm_1",
+            "med_name__baseline_arm_1_medications_i1",
+            "med_name__baseline_arm_1_medications_i2",
+            "med_name__baseline_arm_1_medications_i10",
+            "bp_sys__unsched_arm_1_i1",
+            "bp_sys__unsched_arm_1_i2",
+        ]
 
     print("ALL TESTS PASSED (converter + labeled classic + wide natural sort + stdio MCP JSON-RPC 2.0)")
 
