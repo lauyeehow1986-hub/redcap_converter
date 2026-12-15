@@ -1,0 +1,139 @@
+name: Release Portable Kit
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run all 5 verification test suites
+        run: |
+          python test_redcap_flatten.py
+          python test_gui_and_parity.py --require-live-socket
+          python test_dict_diff_and_parity.py --require-live-socket
+          python test_migrate_and_validate.py --require-live-socket
+          python test_xlsx_and_unpivot.py --require-live-socket
+
+      - name: Build and verify portable release zip + release body
+        run: |
+          python - <<'PY'
+          import hashlib
+          import os
+          import subprocess
+          import sys
+          import tempfile
+          import zipfile
+          from pathlib import Path
+
+          tag = os.environ["GITHUB_REF_NAME"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          kit_files = [
+              "ANTIGRAVITY_NEON_PROMPT.md",
+              "README.md",
+              "README.txt",
+              "SKILL.md",
+              "launch_gui.bat",
+              "mcp_config.snippet.json",
+              "redcap_converter.html",
+              "redcap_dict_diff.py",
+              "redcap_flatten.py",
+              "redcap_gui_server.py",
+              "redcap_mcp_server.py",
+              "redcap_migrate.py",
+              "redcap_validate.py",
+              "redcap_xlsx.py",
+              "run_converter.bat",
+              "start_mcp.bat",
+              "test_dict_diff_and_parity.py",
+              "test_gui_and_parity.py",
+              "test_migrate_and_validate.py",
+              "test_redcap_flatten.py",
+              "test_xlsx_and_unpivot.py",
+          ]
+          zip_name = f"redcap-singleline-portable-kit-{tag}.zip"
+          zip_path = Path("dist") / zip_name
+          zip_path.parent.mkdir(parents=True, exist_ok=True)
+          with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+              for fname in kit_files:
+                  zf.write(fname, f"redcap-singleline/{fname}")
+
+          with tempfile.TemporaryDirectory() as tmp:
+              td = Path(tmp)
+              with zipfile.ZipFile(zip_path, "r") as zf:
+                  zf.extractall(td)
+              root = td / "redcap-singleline"
+              for suite in (
+                  "test_redcap_flatten.py",
+                  "test_gui_and_parity.py",
+                  "test_dict_diff_and_parity.py",
+                  "test_migrate_and_validate.py",
+                  "test_xlsx_and_unpivot.py",
+              ):
+                  args = [sys.executable, str(root / suite)]
+                  if suite != "test_redcap_flatten.py":
+                      args.append("--require-live-socket")
+                  subprocess.run(args, cwd=root, check=True)
+
+          notes_src = Path("docs/releases") / f"{tag}.md"
+          header = notes_src.read_text(encoding="utf-8").strip() if notes_src.is_file() else f"## What's New in {tag}"
+
+          def meta_row(p: Path, label: str) -> str:
+              size = p.stat().st_size
+              sha = hashlib.sha256(p.read_bytes()).hexdigest()
+              return f"| `{label}` | `{size}` | `{sha}` |"
+
+          rows = [
+              meta_row(zip_path, zip_name),
+              meta_row(Path("redcap_converter.html"), "redcap_converter.html"),
+          ]
+          body = "\n".join([
+              header,
+              "",
+              "---",
+              "",
+              "## Release Assets & SHA-256 Checksums",
+              "",
+              "| File | Size (bytes) | SHA-256 |",
+              "| --- | ---: | --- |",
+              *rows,
+          ])
+          if tag == "v2.0.0":
+              body += f"\n\n**Full Changelog:** https://github.com/{repo}/compare/v1.3.0...{tag}\n"
+          else:
+              body += "\n"
+          Path("dist/release_body.md").write_text(body, encoding="utf-8")
+          PY
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ "${GITHUB_REF_NAME}" = "v2.0.0" ]; then
+            TITLE="v2.0.0 — Migration, Dict-Assisted Converter, Data Validator, Multi-Site Matrix & Excel/Unpivot"
+          else
+            TITLE="Release ${GITHUB_REF_NAME}"
+          fi
+          gh release create "${GITHUB_REF_NAME}" \
+            "dist/redcap-singleline-portable-kit-${GITHUB_REF_NAME}.zip" \
+            "redcap_converter.html" \
+            --title "${TITLE}" \
+            --notes-file dist/release_body.md
