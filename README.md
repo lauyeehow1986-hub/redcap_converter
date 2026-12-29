@@ -23,7 +23,7 @@ Flatten any multi-line REDCap CSV/TSV export (classic or longitudinal, raw or la
 - Drag-and-drop CSV/TSV inspection (and direct local path input in Python mode for 100 MB+ exports)
 - Search by field name or `*` wildcard, filter by field type (`STATIC`, `REP-INST`, `REP-EVT`, `LONG`), instrument, or event
 - Shift+Click range selection, one-click `prefix___*` checkbox group buttons, and per-field or bulk collapse mode overrides
-- **Output Column Grouping:** Group wide columns **By Field** (`field__ev1, field__ev2, ...`) or **By REDCap Event / Instance** (`--column-order event`: all Event 1 fields first, then Event 2 on a single row)
+- **Output Column Grouping & Canonical REDCap Order:** Group wide columns **By Field** (`field__ev1, field__ev2, ...`) or **By REDCap Event / Instance** (`--column-order event`: all Event 1 fields first, then Event 2 on a single row). Strictly preserves canonical REDCap database order (Custom drag-and-drop/profile → Metadata XML `<Protocol>`/`<FormRef>` → Data Dictionary CSV → Original CSV order) including totally blank columns and numeric repeat instances (`i1, i2, i10`), with native drag-and-drop Event/Instrument reordering persisted in `.profile.json`
 - **Live Preview, Integrity Verification & Multi-Format Export:** Live 5 / 10 / 20-record preview table, row-integrity verification (`output_rows == unique_records_total`), and export to **CSV** (UTF-8 BOM), **TSV**, or multi-sheet **Excel (`.xlsx`)** workbooks
 - **Dictionary-Assisted Single-Line Converter & PHI Stripping:** Optionally attach a Data Dictionary (CSV/TSV or ODM XML) in Step 1 to flag `Identifier? = y` PHI fields (`Exclude PHI` one-click uncheck or export-time stripping), decode coded `radio`/`dropdown`/`yesno`/`truefalse` values to labels, and append choice labels to `var___code` checkbox headers
 - **Reverse Wide-to-Long Unpivot:** Toggle `Unpivot Wide -> Long` inside the Converter tab (or pass `--unpivot` on the CLI) to reconstruct standard REDCap `redcap_event_name` / `redcap_repeat_instrument` / `redcap_repeat_instance` multi-line rows from `field__slot` columns
@@ -37,7 +37,7 @@ Flatten any multi-line REDCap CSV/TSV export (classic or longitudinal, raw or la
   ```cmd
   run_converter.bat export.csv --profile study.profile.json
   run_converter.bat export.csv -f "age,med_name:join,med_dose_mg:sum,symp___*" -o out_singleline.csv
-  run_converter.bat export.csv -m wide --column-order event -o out_by_event.csv
+  run_converter.bat export.csv -m wide --column-order event --dictionary metadata.xml --event-order "baseline_arm_1,followup_arm_1" --instrument-order "demographics,clinical_details,vitals,genetic" -o out_by_event.csv
   run_converter.bat export.csv --dictionary dict.csv --decode-labels --label-checkbox-headers --exclude-phi -o out_deid.csv
   run_converter.bat wide_singleline.csv --unpivot -o reconstructed_long.csv
   python redcap_dict_diff.py dict_a.csv dict_b.csv --label-a "DB A" --label-b "DB B" --html-out report.html --csv-out diff.csv
@@ -82,4 +82,5 @@ python test_gui_and_parity.py --require-live-socket
 python test_dict_diff_and_parity.py --require-live-socket
 python test_migrate_and_validate.py --require-live-socket
 python test_xlsx_and_unpivot.py --require-live-socket
+python test_canonical_ordering.py --require-live-socket
 ```

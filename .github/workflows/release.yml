@@ -32,6 +32,7 @@ jobs:
           python test_dict_diff_and_parity.py --require-live-socket
           python test_migrate_and_validate.py --require-live-socket
           python test_xlsx_and_unpivot.py --require-live-socket
+          python test_canonical_ordering.py --require-live-socket
 
       - name: Build and verify portable release zip + release body
         run: |
@@ -63,6 +64,7 @@ jobs:
               "redcap_xlsx.py",
               "run_converter.bat",
               "start_mcp.bat",
+              "test_canonical_ordering.py",
               "test_dict_diff_and_parity.py",
               "test_gui_and_parity.py",
               "test_migrate_and_validate.py",
@@ -87,6 +89,7 @@ jobs:
                   "test_dict_diff_and_parity.py",
                   "test_migrate_and_validate.py",
                   "test_xlsx_and_unpivot.py",
+                  "test_canonical_ordering.py",
               ):
                   args = [sys.executable, str(root / suite)]
                   if suite != "test_redcap_flatten.py":
@@ -118,6 +121,8 @@ jobs:
           ])
           if tag == "v2.0.0":
               body += f"\n\n**Full Changelog:** https://github.com/{repo}/compare/v1.3.0...{tag}\n"
+          elif tag == "v2.1.0":
+              body += f"\n\n**Full Changelog:** https://github.com/{repo}/compare/v2.0.0...{tag}\n"
           else:
               body += "\n"
           Path("dist/release_body.md").write_text(body, encoding="utf-8")
@@ -129,6 +134,8 @@ jobs:
         run: |
           if [ "${GITHUB_REF_NAME}" = "v2.0.0" ]; then
             TITLE="v2.0.0 — Migration, Dict-Assisted Converter, Data Validator, Multi-Site Matrix & Excel/Unpivot"
+          elif [ "${GITHUB_REF_NAME}" = "v2.1.0" ]; then
+            TITLE="v2.1.0 — Canonical REDCap Ordering, Blank-Column Anchoring & Drag-and-Drop Profile Persistence"
           else
             TITLE="Release ${GITHUB_REF_NAME}"
           fi

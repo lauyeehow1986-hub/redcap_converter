@@ -714,10 +714,18 @@ def parse_dictionary_xml(
     item_group_defs: dict[str, Any] = {}
     item_defs: list[Any] = []
     codelists: dict[str, list[tuple[str, str]]] = {}
+    protocol_event_order: dict[str, int] = {}
 
     for child in mdv_el:
         loc = _xml_local(child.tag)
-        if loc == "StudyEventDef":
+        if loc == "Protocol":
+            for p_idx, pref in enumerate(child):
+                if _xml_local(pref.tag) == "StudyEventRef":
+                    se_oid = _xml_attr(pref, "StudyEventOID").strip()
+                    ord_s = _xml_attr(pref, "OrderNumber").strip()
+                    if se_oid:
+                        protocol_event_order[se_oid] = int(ord_s) if ord_s.isdigit() else (100000 + p_idx)
+        elif loc == "StudyEventDef":
             study_event_defs.append(child)
         elif loc == "FormDef":
             form_defs.append(child)
@@ -788,11 +796,22 @@ def parse_dictionary_xml(
                     if i_oid not in ordered_item_oids:
                         ordered_item_oids.append(i_oid)
 
+    if protocol_event_order:
+        study_event_defs_sorted = [
+            sed
+            for _, sed in sorted(
+                enumerate(study_event_defs),
+                key=lambda pair: (protocol_event_order.get(_xml_attr(pair[1], "OID").strip(), 999999), pair[0]),
+            )
+        ]
+    else:
+        study_event_defs_sorted = study_event_defs
+
     events: list[dict[str, Any]] = []
     arms_map: dict[str, str] = {}
     arms: list[dict[str, str]] = []
     event_form_mappings: dict[str, list[str]] = {}
-    for sed in study_event_defs:
+    for sed in study_event_defs_sorted:
         e_oid = _xml_attr(sed, "OID").strip()
         uev = (_xml_attr(sed, "UniqueEventName") or _xml_attr(sed, "Name") or e_oid).strip()
         ename = (_xml_attr(sed, "EventName") or _xml_attr(sed, "Name") or uev).strip()
@@ -801,15 +820,20 @@ def parse_dictionary_xml(
         if arm_num not in arms_map:
             arms_map[arm_num] = arm_name
             arms.append({"arm_num": arm_num, "arm_name": arm_name})
+        raw_form_refs: list[tuple[int, int, Any]] = []
+        for fref_idx, sub in enumerate(sed):
+            if _xml_local(sub.tag) == "FormRef":
+                ord_s = _xml_attr(sub, "OrderNumber").strip()
+                raw_form_refs.append((int(ord_s) if ord_s.isdigit() else 999999, fref_idx, sub))
+        raw_form_refs.sort(key=lambda t: (t[0], t[1]))
         mapped_forms: list[str] = []
         mapped_seen: set[str] = set()
-        for sub in sed:
-            if _xml_local(sub.tag) == "FormRef":
-                f_oid = _xml_attr(sub, "FormOID").strip()
-                fname = form_oid_to_name.get(f_oid, f_oid)
-                if fname and fname not in mapped_seen:
-                    mapped_seen.add(fname)
-                    mapped_forms.append(fname)
+        for _, _, sub in raw_form_refs:
+            f_oid = _xml_attr(sub, "FormOID").strip()
+            fname = (form_oid_to_name.get(f_oid) or _xml_attr(sub, "FormName").strip() or f_oid).strip()
+            if fname and fname not in mapped_seen:
+                mapped_seen.add(fname)
+                mapped_forms.append(fname)
         events.append(
             {
                 "unique_event_name": uev,
@@ -852,9 +876,13 @@ def parse_dictionary_xml(
         ftype = _xml_attr(it, "FieldType").strip().lower()
         if not ftype:
             ftype = "text"
+        elif ftype == "select":
+            ftype = "dropdown"
+        elif ftype == "textarea":
+            ftype = "notes"
 
         # Skip synthetic REDCap <form>_complete status fields
-        if frm and var_name == f"{frm}_complete" and (oid == f"{frm}_complete" or ftype in ("", "radio", "dropdown")):
+        if frm and var_name == f"{frm}_complete" and (oid == f"{frm}_complete" or ftype in ("", "radio", "dropdown", "select")):
             continue
 
         # Question / Field Label
@@ -904,10 +932,13 @@ def parse_dictionary_xml(
         elif ftype == "slider":
             choices_raw = _xml_attr(it, "SliderLabels").strip()
         elif ftype == "checkbox":
-            choices_raw = _xml_attr(it, "CheckboxChoices").strip()
-            if not choices_raw and "___" in oid:
-                cb_code = oid.split("___", 1)[1].strip()
-                choices_raw = f"{cb_code}, {field_label}" if field_label else cb_code
+            if cl_oid and cl_oid in codelists:
+                choices_raw = " | ".join(f"{c}, {lbl}" if lbl else c for c, lbl in codelists[cl_oid])
+            else:
+                choices_raw = _xml_attr(it, "CheckboxChoices").strip()
+                if not choices_raw and "___" in oid:
+                    cb_code = oid.split("___", 1)[1].strip()
+                    choices_raw = f"{cb_code}, {field_label}" if field_label else cb_code
         elif ftype in ("radio", "dropdown"):
             if cl_oid and cl_oid in codelists:
                 choices_raw = " | ".join(f"{c}, {lbl}" if lbl else c for c, lbl in codelists[cl_oid])

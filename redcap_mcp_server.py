@@ -104,6 +104,8 @@ TOOLS: list[dict[str, Any]] = [
                 },
                 "filter_events": {"type": "array", "items": {"type": "string"}},
                 "filter_instruments": {"type": "array", "items": {"type": "string"}},
+                "event_order": {"type": "array", "items": {"type": "string"}, "description": "Optional custom event ordering override"},
+                "instrument_order": {"type": "array", "items": {"type": "string"}, "description": "Optional custom instrument/form ordering override"},
                 "dictionary_path": {"type": "string"},
                 "decode_labels": {"type": "boolean", "default": False},
                 "label_checkbox_headers": {"type": "boolean", "default": False},
@@ -149,6 +151,8 @@ TOOLS: list[dict[str, Any]] = [
                 },
                 "filter_events": {"type": "array", "items": {"type": "string"}},
                 "filter_instruments": {"type": "array", "items": {"type": "string"}},
+                "event_order": {"type": "array", "items": {"type": "string"}, "description": "Optional custom event ordering override"},
+                "instrument_order": {"type": "array", "items": {"type": "string"}, "description": "Optional custom instrument/form ordering override"},
                 "dictionary_path": {"type": "string"},
                 "decode_labels": {"type": "boolean", "default": False},
                 "label_checkbox_headers": {"type": "boolean", "default": False},
@@ -343,6 +347,8 @@ def _dispatch_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             decode_labels=bool(args.get("decode_labels", False)),
             label_checkbox_headers=bool(args.get("label_checkbox_headers", False)),
             exclude_identifiers=bool(args.get("exclude_identifiers", False)),
+            event_order=args.get("event_order") or None,
+            instrument_order=args.get("instrument_order") or None,
         )
 
     if name == "convert_redcap_to_singleline":
@@ -356,6 +362,8 @@ def _dispatch_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
         decode_labels = bool(args.get("decode_labels", False))
         label_cb = bool(args.get("label_checkbox_headers", False))
         exclude_phi = bool(args.get("exclude_identifiers", False))
+        event_order = args.get("event_order") or None
+        instrument_order = args.get("instrument_order") or None
         if args.get("profile_path"):
             prof = json.loads(Path(args["profile_path"]).read_text(encoding="utf-8"))
             fields = fields or prof.get("fields")
@@ -370,6 +378,10 @@ def _dispatch_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             decode_labels = decode_labels or bool(prof.get("decode_labels", False))
             label_cb = label_cb or bool(prof.get("label_checkbox_headers", False))
             exclude_phi = exclude_phi or bool(prof.get("exclude_identifiers", False))
+            if not event_order and isinstance(prof.get("event_order"), list) and prof["event_order"]:
+                event_order = [str(x) for x in prof["event_order"] if str(x).strip()]
+            if not instrument_order and isinstance(prof.get("instrument_order"), list) and prof["instrument_order"]:
+                instrument_order = [str(x) for x in prof["instrument_order"] if str(x).strip()]
 
         out_p = Path(args["output_path"])
         if out_p.suffix.lower() == ".xlsx":
@@ -391,6 +403,8 @@ def _dispatch_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 label_checkbox_headers=label_cb,
                 exclude_identifiers=exclude_phi,
                 return_all_rows=True,
+                event_order=event_order,
+                instrument_order=instrument_order,
             )
             out_p.parent.mkdir(parents=True, exist_ok=True)
             out_p.write_bytes(build_converter_xlsx(res, dict_schema=schema))
@@ -414,6 +428,8 @@ def _dispatch_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             decode_labels=decode_labels,
             label_checkbox_headers=label_cb,
             exclude_identifiers=exclude_phi,
+            event_order=event_order,
+            instrument_order=instrument_order,
         )
 
     if name == "manage_conversion_profile":

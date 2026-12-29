@@ -452,6 +452,60 @@
   }
   .hidden { display: none !important; }
   .muted { color: var(--muted); }
+  .order-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    gap: 12px;
+    margin-top: 8px;
+  }
+  .order-box {
+    border: 1px solid var(--border-soft);
+    background: #fafbfd;
+    border-radius: 8px;
+    padding: 8px 10px;
+  }
+  .order-box-title {
+    font-size: 12px;
+    font-weight: 700;
+    margin-bottom: 6px;
+    color: var(--text);
+  }
+  .order-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    max-height: 220px;
+    overflow: auto;
+  }
+  .order-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 8px;
+    background: #fff;
+    border: 1px solid var(--border-soft);
+    border-radius: 6px;
+    font-size: 12px;
+    cursor: grab;
+    user-select: none;
+  }
+  .order-item.dragging { opacity: 0.45; }
+  .order-item.drag-over { border-color: var(--blue); background: var(--blue-soft); }
+  .order-handle { color: var(--muted); font-weight: 700; cursor: grab; }
+  .order-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .order-move-btn {
+    padding: 1px 6px;
+    font-size: 11px;
+    line-height: 1.3;
+    border: 1px solid var(--border-soft);
+    background: #fff;
+    border-radius: 4px;
+    cursor: pointer;
+  }
+  .order-move-btn:disabled { opacity: 0.35; cursor: not-allowed; }
 </style>
 </head>
 <body>
@@ -553,9 +607,9 @@
       </div>
       <div id="conv-dict-row" style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border-soft);display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
         <input id="conv-dict-file" type="file" accept=".csv,.tsv,.txt,.xml" class="hidden">
-        <button id="btn-attach-conv-dict" class="btn btn-sm" type="button">Attach Data Dictionary (Optional)</button>
+        <button id="btn-attach-conv-dict" class="btn btn-sm" type="button">Attach Data Dictionary / Metadata XML (Optional)</button>
         <button id="btn-clear-conv-dict" class="btn btn-sm hidden" type="button">Clear Dictionary</button>
-        <span id="conv-dict-status" class="mono muted" style="font-size:12px;">No dictionary attached (optional for decoding choices &amp; PHI exclusion)</span>
+        <span id="conv-dict-status" class="mono muted" style="font-size:12px;">No dictionary / XML attached (optional for canonical order, decoding choices &amp; PHI exclusion)</span>
       </div>
     </div>
   </section>
@@ -668,7 +722,7 @@
           <option value="field" selected>By Field (field__ev1, field__ev2, next_field__ev1...)</option>
           <option value="event">By REDCap Event / Instance (all Event 1 fields, then Event 2...)</option>
         </select>
-        <div class="help">Group all fields from Event 1 first, then Event 2 on a single row.</div>
+        <div id="column-order-help" class="help">Groups repeated slots next to each field (field__ev1, field__ev2, next_field__ev1...) in canonical form order.</div>
       </div>
 
       <div class="field-group">
@@ -712,6 +766,24 @@
       <label for="output-path-input">Optional Direct Disk Output Path (Python Engine only)</label>
       <input id="output-path-input" type="text" class="input mono" style="width:100%;" placeholder="Leave blank to download via browser, or specify C:\path\to\output_singleline.csv">
     </div>
+
+    <details id="ordering-details">
+      <summary>Event &amp; Instrument Column Order (Optional Drag-and-Drop) &nbsp;<span id="ordering-source-badge" class="badge badge-privacy" style="font-weight:600;">Ordering: Original CSV order</span></summary>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:8px;">
+        <span class="muted" style="font-size:12px;">Drag items or use &uarr;/&darr; buttons to customize order. Dynamic repeat instances (e.g., <code>vitals_i10</code>) stay inside their parent instrument. Saved automatically in <code>.profile.json</code>.</span>
+        <button id="btn-reset-canonical-order" class="btn btn-sm" type="button">Reset to Canonical Order</button>
+      </div>
+      <div class="order-grid">
+        <div class="order-box">
+          <div class="order-box-title">Event Order</div>
+          <ul id="event-order-list" class="order-list"><li class="muted" style="font-size:12px;padding:4px;">Load a CSV/TSV export to view events.</li></ul>
+        </div>
+        <div class="order-box">
+          <div class="order-box-title">Instrument / Form Order</div>
+          <ul id="instrument-order-list" class="order-list"><li class="muted" style="font-size:12px;padding:4px;">Load a CSV/TSV export to view instruments.</li></ul>
+        </div>
+      </div>
+    </details>
 
     <details id="scope-filter-details" class="hidden">
       <summary>Filter Specific Events or Repeating Instruments (Optional)</summary>
@@ -1451,8 +1523,7 @@
 
   function compareSortKeys(a, b) {
     if (a[0] !== b[0]) return a[0] - b[0];
-    const cmpRi = compareCodePoints(a[1], b[1]);
-    if (cmpRi !== 0) return cmpRi;
+    if (a[1] !== b[1]) return a[1] - b[1];
     if (a[2][0] !== b[2][0]) return a[2][0] - b[2][0];
     const cmpRn = compareCodePoints(a[2][1], b[2][1]);
     if (cmpRn !== 0) return cmpRn;
@@ -1461,8 +1532,7 @@
 
   function compareColGroupKeys(a, b) {
     if (a[0] !== b[0]) return a[0] - b[0];
-    const cmpRi = compareCodePoints(a[1], b[1]);
-    if (cmpRi !== 0) return cmpRi;
+    if (a[1] !== b[1]) return a[1] - b[1];
     if (a[2][0] !== b[2][0]) return a[2][0] - b[2][0];
     if (a[2][1] !== b[2][1]) return a[2][1] - b[2][1];
     const cmpRn = compareCodePoints(a[2][2], b[2][2]);
@@ -1565,6 +1635,19 @@
     return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   }
 
+  function dedupPreserve(items) {
+    const seen = new Set();
+    const out = [];
+    for (const item of items || []) {
+      const s = String(item === null || item === undefined ? "" : item).trim();
+      if (s && !seen.has(s)) {
+        seen.add(s);
+        out.push(s);
+      }
+    }
+    return out;
+  }
+
   function buildDictLookup(schema) {
     if (!schema) {
       return {
@@ -1573,21 +1656,40 @@
         decode_maps: Object.create(null),
         phi_vars: new Set(),
         forms: [],
+        canonical_forms: [],
+        canonical_events: [],
+        event_forms: Object.create(null),
+        repeating_instruments: new Set(),
+        field_to_form: Object.create(null),
+        field_rank: Object.create(null),
+        has_xml_metadata: false,
       };
     }
     const fieldMeta = Object.create(null);
     const cbMeta = Object.create(null);
     const decodeMaps = Object.create(null);
     const phiVars = new Set();
+    const fieldToForm = Object.create(null);
+    const fieldRank = Object.create(null);
+    const formMaxRow = Object.create(null);
 
-    for (const f of schema.fields || []) {
+    const fieldsArr = schema.fields || [];
+    for (let idxF = 0; idxF < fieldsArr.length; idxF += 1) {
+      const f = fieldsArr[idxF];
       const v = f.variable_field_name;
+      const frm = f.form_name || "";
+      const rIdx = Number(f.row_index || (idxF + 1));
       fieldMeta[v] = f;
+      if (frm) {
+        fieldToForm[v] = frm;
+        if (!(frm in formMaxRow) || rIdx > formMaxRow[frm]) formMaxRow[frm] = rIdx;
+      }
+      fieldRank[v] = [rIdx, 0];
       if (String(f.identifier || "").trim().toLowerCase() === "y") {
         phiVars.add(v);
       }
       const ft = f.field_type || "";
-      if (ft === "radio" || ft === "dropdown") {
+      if (ft === "radio" || ft === "dropdown" || ft === "select") {
         const cmap = Object.create(null);
         let hasAny = false;
         for (const c of f.choices || []) {
@@ -1602,22 +1704,54 @@
       } else if (ft === "truefalse") {
         decodeMaps[v] = { "1": "True", "0": "False" };
       } else if (ft === "checkbox") {
-        for (const c of f.choices || []) {
+        const chList = f.choices || [];
+        for (let cIdx = 0; cIdx < chList.length; cIdx += 1) {
+          const c = chList[cIdx];
           const cbCol = v + "___" + c.code;
           cbMeta[cbCol] = {
             parent_variable: v,
             code: c.code,
             choice_label: c.label || "",
           };
+          if (frm) fieldToForm[cbCol] = frm;
+          fieldRank[cbCol] = [rIdx, cIdx + 1];
         }
       }
     }
+
+    const canonicalForms = dedupPreserve(schema.forms || []);
+    for (const frm of canonicalForms) {
+      const compCol = frm + "_complete";
+      if (!(compCol in fieldToForm)) fieldToForm[compCol] = frm;
+      if (!(compCol in fieldRank)) fieldRank[compCol] = [(formMaxRow[frm] || 0) + 0.5, 0];
+    }
+
+    const pm = schema.project_metadata || null;
+    const canonicalEvents = pm ? dedupPreserve((pm.events || []).map((e) => e.unique_event_name)) : [];
+    const eventForms = Object.create(null);
+    if (pm && pm.event_form_mappings) {
+      for (const [k, v] of Object.entries(pm.event_form_mappings)) eventForms[k] = v;
+    }
+    const repeatingInstruments = new Set();
+    if (pm) {
+      for (const r of pm.repeating_instruments || []) {
+        if (r.form_name) repeatingInstruments.add(r.form_name);
+      }
+    }
+
     return {
       field_meta: fieldMeta,
       cb_meta: cbMeta,
       decode_maps: decodeMaps,
       phi_vars: phiVars,
-      forms: (schema.forms || []).slice(),
+      forms: canonicalForms,
+      canonical_forms: canonicalForms,
+      canonical_events: canonicalEvents,
+      event_forms: eventForms,
+      repeating_instruments: repeatingInstruments,
+      field_to_form: fieldToForm,
+      field_rank: fieldRank,
+      has_xml_metadata: Boolean(pm),
     };
   }
 
@@ -1730,7 +1864,7 @@
           entry.field_label = df.field_label || "";
           entry.is_identifier = dlook.phi_vars.has(parentV);
         } else {
-          entry.form_name = "";
+          entry.form_name = dlook.field_to_form[f] || "";
           entry.field_type = "";
           entry.field_label = "";
           entry.is_identifier = false;
@@ -1742,6 +1876,22 @@
       }
       return entry;
     });
+
+    const canonicalEvents = dedupPreserve(dlook.canonical_events.concat(events));
+    const canonicalInstruments = dedupPreserve(dlook.canonical_forms.concat(repeatInstruments));
+    let outEvents = events;
+    if (dlook.canonical_events.length > 0) {
+      const obsEvSet = new Set(events);
+      outEvents = canonicalEvents.filter((e) => obsEvSet.has(e));
+    }
+    let outRepeatInsts = repeatInstruments;
+    if (dlook.canonical_forms.length > 0) {
+      const obsRiSet = new Set(repeatInstruments);
+      outRepeatInsts = canonicalInstruments.filter((r) => obsRiSet.has(r));
+    }
+    const orderingSource = dlook.has_xml_metadata
+      ? "metadata_xml"
+      : (dictSchema ? "data_dictionary" : "csv");
 
     const outInspect = {
       file: o.filename || "browser_memory",
@@ -1757,8 +1907,11 @@
         dag: dagCol,
         survey_identifier: surveyCol,
       },
-      events,
-      repeat_instruments: repeatInstruments,
+      events: outEvents,
+      repeat_instruments: outRepeatInsts,
+      canonical_events: canonicalEvents,
+      canonical_instruments: canonicalInstruments,
+      ordering_source: orderingSource,
       max_repeat_instance: maxInstance,
       field_count: fieldsOut.length,
       fields: fieldsOut,
@@ -1865,9 +2018,11 @@
 
     const recordOrder = [];
     const recordSeen = new Set();
-    const eventOrder = Object.create(null);
-    let eventOrderSize = 0;
-    const allEvents = new Set();
+    const csvEvents = [];
+    const csvEventsSeen = new Set();
+    const csvRepeatInstruments = [];
+    const csvRiSeen = new Set();
+    let hasAnyDag = false;
 
     for (const row of rows) {
       const rid = (row[recCol] || "").trim();
@@ -1876,23 +2031,62 @@
         recordSeen.add(rid);
         recordOrder.push(rid);
       }
+      if (dagCol && !hasAnyDag && (row[dagCol] || "").trim()) {
+        hasAnyDag = true;
+      }
       if (eventCol) {
         const ev = (row[eventCol] || "").trim();
-        if (ev) {
-          allEvents.add(ev);
-          if (!(ev in eventOrder)) {
-            eventOrder[ev] = eventOrderSize;
-            eventOrderSize += 1;
-          }
+        if (ev && !csvEventsSeen.has(ev)) {
+          csvEventsSeen.add(ev);
+          csvEvents.push(ev);
+        }
+      }
+      if (instNameCol) {
+        const ri = (row[instNameCol] || "").trim();
+        if (ri && !csvRiSeen.has(ri)) {
+          csvRiSeen.add(ri);
+          csvRepeatInstruments.push(ri);
         }
       }
     }
 
-    const hasMultiEvents = allEvents.size > 1;
+    const hasMultiEvents = csvEventsSeen.size > 1;
+    const baseEvents = dedupPreserve(dlook.canonical_events.concat(csvEvents));
+    const baseInstruments = dedupPreserve(dlook.canonical_forms.concat(csvRepeatInstruments));
+    const customEv = Array.isArray(o.event_order) && o.event_order.length > 0 ? dedupPreserve(o.event_order) : [];
+    const customInst = Array.isArray(o.instrument_order) && o.instrument_order.length > 0 ? dedupPreserve(o.instrument_order) : [];
+    const resolvedEventOrder = customEv.length > 0 ? dedupPreserve(customEv.concat(baseEvents)) : baseEvents;
+    const resolvedInstrumentOrder = customInst.length > 0 ? dedupPreserve(customInst.concat(baseInstruments)) : baseInstruments;
+
+    let orderingSource;
+    if (customEv.length > 0 || customInst.length > 0) orderingSource = "custom";
+    else if (dlook.has_xml_metadata) orderingSource = "metadata_xml";
+    else if (dictSchema) orderingSource = "data_dictionary";
+    else orderingSource = "csv";
+
+    const evRankMap = Object.create(null);
+    resolvedEventOrder.forEach((ev, idx) => { evRankMap[ev] = idx; });
+    const instRankMap = Object.create(null);
+    resolvedInstrumentOrder.forEach((inst, idx) => { instRankMap[inst] = idx; });
+
     const previewLimit = o.preview_limit != null ? Number(o.preview_limit) : null;
     const targetRecords =
       previewLimit !== null && previewLimit > 0 ? recordOrder.slice(0, previewLimit) : recordOrder;
     const targetSet = new Set(targetRecords);
+
+    function metaOwnerForm(fname) {
+      if (fname in dlook.field_to_form) return dlook.field_to_form[fname];
+      const cbIdx = fname.indexOf("___");
+      if (cbIdx !== -1) {
+        const baseV = fname.slice(0, cbIdx);
+        if (baseV in dlook.field_to_form) return dlook.field_to_form[baseV];
+      }
+      if (fname.endsWith("_complete")) {
+        const cand = fname.slice(0, -9);
+        if (cand in instRankMap) return cand;
+      }
+      return "";
+    }
 
     const dagMap = Object.create(null);
     const recData = Object.create(null);
@@ -1902,10 +2096,13 @@
       recData[rid] = bucket;
     }
 
+    const allRecCounts = Object.create(null);
     const fieldMaxCount = Object.create(null);
     const fieldSlots = Object.create(null);
     const fieldSlotMeta = Object.create(null);
     const fieldEvents = Object.create(null);
+    const fieldObsInst = Object.create(null);
+    const formFirstSlotMeta = Object.create(null);
     for (const f of selected) {
       fieldMaxCount[f] = 0;
       fieldSlots[f] = Object.create(null);
@@ -1916,9 +2113,10 @@
     for (let rowIdx = 0; rowIdx < rows.length; rowIdx += 1) {
       const row = rows[rowIdx];
       const rid = (row[recCol] || "").trim();
-      if (!targetSet.has(rid)) continue;
+      if (!rid) continue;
+      const isTarget = targetSet.has(rid);
 
-      if (dagCol && !(rid in dagMap)) {
+      if (isTarget && dagCol && !(rid in dagMap)) {
         const dv = (row[dagCol] || "").trim();
         if (dv) dagMap[rid] = dv;
       }
@@ -1931,22 +2129,39 @@
       if (instFilter !== null && !instFilter.has(ri.toLowerCase())) continue;
 
       const slot = buildSlotKey(ev, ri, rn, hasMultiEvents);
-      const evRank = ev in eventOrder ? eventOrder[ev] : 999999;
-      const skey = [
-        evRank,
-        ri,
-        parseIntSafe(rn),
-        rowIdx,
-      ];
-      const colGkey = [evRank, ri, instanceSortKey(rn)];
+      const evRank = ev ? (ev in evRankMap ? evRankMap[ev] : resolvedEventOrder.length) : 0;
+      const rowRiRank = ri && (ri in instRankMap) ? instRankMap[ri] : -1;
+      const instSort = instanceSortKey(rn);
+      const intRn = parseIntSafe(rn);
+
+      let rcBucket = allRecCounts[rid];
+      if (!rcBucket) {
+        rcBucket = Object.create(null);
+        allRecCounts[rid] = rcBucket;
+      }
 
       for (const f of selected) {
         const val = (row[f] || "").trim();
         if (val !== "") {
-          const lst = recData[rid][f];
-          lst.push([skey, slot, val]);
-          if (lst.length > fieldMaxCount[f]) fieldMaxCount[f] = lst.length;
+          const ownerF = metaOwnerForm(f) || ri;
+          const effRiRank = (!ri && ownerF && (ownerF in instRankMap)) ? instRankMap[ownerF] : rowRiRank;
+          const skey = [evRank, effRiRank, intRn, rowIdx];
+          const colGkey = [evRank, effRiRank, instSort];
+
+          if (isTarget) {
+            recData[rid][f].push([skey, slot, val]);
+          }
+          const newCnt = (rcBucket[f] || 0) + 1;
+          rcBucket[f] = newCnt;
+          if (newCnt > fieldMaxCount[f]) fieldMaxCount[f] = newCnt;
           if (ev) fieldEvents[f].add(ev);
+          if (ri && !(f in fieldObsInst)) fieldObsInst[f] = ri;
+          if (ownerF) {
+            const prevFm = formFirstSlotMeta[ownerF];
+            if (!prevFm || compareColGroupKeys([colGkey[0], colGkey[1], colGkey[2], 0], [prevFm[0], prevFm[1], prevFm[2], 0]) < 0) {
+              formFirstSlotMeta[ownerF] = colGkey;
+            }
+          }
           if (!(slot in fieldSlots[f]) || compareSortKeys(skey, fieldSlots[f][slot]) < 0) {
             fieldSlots[f][slot] = skey;
             fieldSlotMeta[f][slot] = colGkey;
@@ -1955,7 +2170,42 @@
       }
     }
 
-    const hasDagOut = includeDag && Boolean(dagCol) && Object.keys(dagMap).length > 0;
+    const ownerFormMap = Object.create(null);
+    for (const f of selected) {
+      ownerFormMap[f] = metaOwnerForm(f) || fieldObsInst[f] || "";
+    }
+    let lastKnownForm = "";
+    for (const f of selected) {
+      if (ownerFormMap[f]) lastKnownForm = ownerFormMap[f];
+      else if (lastKnownForm) ownerFormMap[f] = lastKnownForm;
+    }
+
+    if (customInst.length > 0 || dictSchema) {
+      const selIdx = selected.map((fname, origI) => {
+        const ofrm = ownerFormMap[fname] || "";
+        const riRk = ofrm && (ofrm in instRankMap) ? instRankMap[ofrm] : -1;
+        let frMain = 999999;
+        let frSub = origI;
+        if (fname in dlook.field_rank) {
+          frMain = dlook.field_rank[fname][0];
+          frSub = dlook.field_rank[fname][1];
+        } else {
+          const cbIdx = fname.indexOf("___");
+          if (cbIdx !== -1) {
+            const baseV = fname.slice(0, cbIdx);
+            if (baseV in dlook.field_rank) {
+              frMain = dlook.field_rank[baseV][0];
+              frSub = 1 + origI;
+            }
+          }
+        }
+        return { fname, origI, riRk, frMain, frSub };
+      });
+      selIdx.sort((a, b) => (a.riRk - b.riRk) || (a.frMain - b.frMain) || (a.frSub - b.frSub) || (a.origI - b.origI));
+      selected = selIdx.map((x) => x.fname);
+    }
+
+    const hasDagOut = includeDag && Boolean(dagCol) && hasAnyDag;
     const outHeaders = [recCol];
     if (hasDagOut) outHeaders.push(dagCol);
 
@@ -1971,6 +2221,49 @@
       }
       if (slot && slot !== "base") return baseName + "__" + slot;
       return baseName;
+    }
+
+    const resolvedFieldGkey = Object.create(null);
+    for (const f of selected) {
+      const metaEntries = Object.values(fieldSlotMeta[f]);
+      if (metaEntries.length > 0) {
+        let best = metaEntries[0];
+        for (let mi = 1; mi < metaEntries.length; mi += 1) {
+          if (compareColGroupKeys([metaEntries[mi][0], metaEntries[mi][1], metaEntries[mi][2], 0], [best[0], best[1], best[2], 0]) < 0) {
+            best = metaEntries[mi];
+          }
+        }
+        resolvedFieldGkey[f] = best;
+      } else {
+        const ofrm = ownerFormMap[f] || "";
+        const riRk = ofrm && (ofrm in instRankMap) ? instRankMap[ofrm] : -1;
+        if (ofrm && (ofrm in formFirstSlotMeta)) {
+          resolvedFieldGkey[f] = formFirstSlotMeta[ofrm];
+        } else if (ofrm && Object.keys(dlook.event_forms).length > 0) {
+          let bestEv = null;
+          for (const evName of resolvedEventOrder) {
+            const ef = dlook.event_forms[evName] || [];
+            if (ef.includes(ofrm) && (evName in evRankMap)) {
+              const rk = evRankMap[evName];
+              if (bestEv === null || rk < bestEv) bestEv = rk;
+            }
+          }
+          resolvedFieldGkey[f] = [bestEv !== null ? bestEv : 0, riRk, [0, 0, ""]];
+        } else {
+          resolvedFieldGkey[f] = null;
+        }
+      }
+    }
+    let lastGkey = null;
+    for (const f of selected) {
+      if (resolvedFieldGkey[f] !== null) lastGkey = resolvedFieldGkey[f];
+      else if (lastGkey !== null) resolvedFieldGkey[f] = lastGkey;
+    }
+    let nextGkey = null;
+    for (let i = selected.length - 1; i >= 0; i -= 1) {
+      const f = selected[i];
+      if (resolvedFieldGkey[f] !== null) nextGkey = resolvedFieldGkey[f];
+      else if (nextGkey !== null) resolvedFieldGkey[f] = nextGkey;
     }
 
     for (let fieldIdx = 0; fieldIdx < selected.length; fieldIdx += 1) {
@@ -1994,20 +2287,9 @@
         }
         wideColsMap[f] = pairs;
       } else {
-        const metaEntries = Object.values(fieldSlotMeta[f]);
-        let gkey;
-        if (metaEntries.length === 0) {
-          gkey = [999999, "", [0, 0, ""]];
-        } else if (fieldEvents[f].size > 1) {
-          gkey = [999998, "", [0, 0, ""]];
-        } else {
-          gkey = metaEntries[0];
-          for (let mi = 1; mi < metaEntries.length; mi += 1) {
-            if (compareColGroupKeys([metaEntries[mi][0], metaEntries[mi][1], metaEntries[mi][2], 0], [gkey[0], gkey[1], gkey[2], 0]) < 0) {
-              gkey = metaEntries[mi];
-            }
-          }
-        }
+        const ofrm = ownerFormMap[f] || "";
+        const riRk = ofrm && (ofrm in instRankMap) ? instRankMap[ofrm] : -1;
+        const gkey = resolvedFieldGkey[f] || [0, riRk, [0, 0, ""]];
         colEntries.push([[gkey[0], gkey[1], gkey[2], fieldIdx], headerName(f, null)]);
       }
     }
@@ -2073,6 +2355,9 @@
       output_columns: outHeaders,
       resolved_modes: resolvedModes,
       column_order: columnOrder,
+      ordering_source: orderingSource,
+      resolved_event_order: resolvedEventOrder,
+      resolved_instrument_order: resolvedInstrumentOrder,
       preview_rows: outRows.slice(0, previewLimit !== null ? 10 : 3),
       all_rows: outRows,
     };
@@ -2137,6 +2422,21 @@
     return [rem, "", ""];
   }
 
+  function splitWideCol(colName) {
+    let searchEnd = colName.length;
+    while (true) {
+      const idx = colName.lastIndexOf("__", searchEnd - 1);
+      if (idx <= 0) return [colName, ""];
+      const prevIsUs = colName[idx - 1] === "_";
+      const afterIdx = idx + 2;
+      const nextIsUs = afterIdx >= colName.length || colName[afterIdx] === "_";
+      if (!prevIsUs && !nextIsUs) {
+        return [colName.slice(0, idx), colName.slice(afterIdx)];
+      }
+      searchEnd = idx;
+    }
+  }
+
   function unpivotSinglelineText(text, opts) {
     const o = opts || {};
     const delim = o.delimiter || detectDelimiter(text, o.filename);
@@ -2154,24 +2454,24 @@
     const colSpecs = [];
     let anyEvent = false;
     const eventOrder = Object.create(null);
+    const instOrder = Object.create(null);
+    dedupPreserve(knownInstruments || []).forEach((inst, idx) => { instOrder[inst] = idx; });
 
     for (const h of headers) {
       if (!h || h === recCol || h === dagCol) continue;
-      let bf, ev, ri, rn;
-      const splitIdx = h.indexOf("__");
-      if (splitIdx !== -1) {
-        bf = h.slice(0, splitIdx);
-        const slotStr = h.slice(splitIdx + 2);
+      const [bf, slotStr] = splitWideCol(h);
+      let ev = "";
+      let ri = "";
+      let rn = "";
+      if (slotStr) {
         [ev, ri, rn] = parseSlotStr(slotStr, knownEvents, knownInstruments);
-      } else {
-        bf = h;
-        ev = "";
-        ri = "";
-        rn = "";
       }
       if (ev) {
         anyEvent = true;
         if (!(ev in eventOrder)) eventOrder[ev] = Object.keys(eventOrder).length;
+      }
+      if (ri && !(ri in instOrder)) {
+        instOrder[ri] = Object.keys(instOrder).length;
       }
       if (!baseSeen.has(bf)) {
         baseSeen.add(bf);
@@ -2196,8 +2496,9 @@
       const aEvRk = a[0] ? (a[0] in eventOrder ? eventOrder[a[0]] : 999999) : -1;
       const bEvRk = b[0] ? (b[0] in eventOrder ? eventOrder[b[0]] : 999999) : -1;
       if (aEvRk !== bEvRk) return aEvRk - bEvRk;
-      const cmpRi = compareCodePoints(a[1], b[1]);
-      if (cmpRi !== 0) return cmpRi;
+      const aRiRk = a[1] ? (a[1] in instOrder ? instOrder[a[1]] : 999999) : -1;
+      const bRiRk = b[1] ? (b[1] in instOrder ? instOrder[b[1]] : 999999) : -1;
+      if (aRiRk !== bRiRk) return aRiRk - bRiRk;
       const ka = instanceSortKey(a[2]);
       const kb = instanceSortKey(b[2]);
       if (ka[0] !== kb[0]) return ka[0] - kb[0];
@@ -3084,10 +3385,23 @@
     const itemGroupDefs = Object.create(null);
     const itemDefs = [];
     const codelists = Object.create(null);
+    const protocolEventOrder = Object.create(null);
 
     for (const child of mdvEl.children || []) {
       const loc = child.local;
-      if (loc === "StudyEventDef") studyEventDefs.push(child);
+      if (loc === "Protocol") {
+        const pChildren = child.children || [];
+        for (let pIdx = 0; pIdx < pChildren.length; pIdx += 1) {
+          const pref = pChildren[pIdx];
+          if (pref.local === "StudyEventRef") {
+            const seOid = xmlAttr(pref, "StudyEventOID").trim();
+            const ordS = xmlAttr(pref, "OrderNumber").trim();
+            if (seOid) {
+              protocolEventOrder[seOid] = /^\d+$/.test(ordS) ? parseInt(ordS, 10) : (100000 + pIdx);
+            }
+          }
+        }
+      } else if (loc === "StudyEventDef") studyEventDefs.push(child);
       else if (loc === "FormDef") formDefs.push(child);
       else if (loc === "ItemGroupDef") {
         const igOid = xmlAttr(child, "OID").trim();
@@ -3167,11 +3481,22 @@
       }
     }
 
+    const hasProtocolOrder = Object.keys(protocolEventOrder).length > 0;
+    const studyEventDefsSorted = hasProtocolOrder
+      ? studyEventDefs
+        .map((sed, idx) => {
+          const eOid = xmlAttr(sed, "OID").trim();
+          return { sed, idx, rk: (eOid in protocolEventOrder ? protocolEventOrder[eOid] : 999999) };
+        })
+        .sort((a, b) => (a.rk - b.rk) || (a.idx - b.idx))
+        .map((x) => x.sed)
+      : studyEventDefs;
+
     const events = [];
     const armsMap = Object.create(null);
     const arms = [];
     const eventFormMappings = Object.create(null);
-    for (const sed of studyEventDefs) {
+    for (const sed of studyEventDefsSorted) {
       const eOid = xmlAttr(sed, "OID").trim();
       const uev = (xmlAttr(sed, "UniqueEventName") || xmlAttr(sed, "Name") || eOid).trim();
       const ename = (xmlAttr(sed, "EventName") || xmlAttr(sed, "Name") || uev).trim();
@@ -3181,16 +3506,29 @@
         armsMap[armNum] = armName;
         arms.push({ arm_num: armNum, arm_name: armName });
       }
+      const rawFormRefs = [];
+      const sedChildren = sed.children || [];
+      for (let frefIdx = 0; frefIdx < sedChildren.length; frefIdx += 1) {
+        const sub = sedChildren[frefIdx];
+        if (sub.local === "FormRef") {
+          const ordS = xmlAttr(sub, "OrderNumber").trim();
+          rawFormRefs.push({
+            rk: /^\d+$/.test(ordS) ? parseInt(ordS, 10) : 999999,
+            idx: frefIdx,
+            sub,
+          });
+        }
+      }
+      rawFormRefs.sort((a, b) => (a.rk - b.rk) || (a.idx - b.idx));
       const mappedForms = [];
       const mappedSeen = new Set();
-      for (const sub of sed.children || []) {
-        if (sub.local === "FormRef") {
-          const fOid = xmlAttr(sub, "FormOID").trim();
-          const fn = formOidToName[fOid] || fOid;
-          if (fn && !mappedSeen.has(fn)) {
-            mappedSeen.add(fn);
-            mappedForms.push(fn);
-          }
+      for (const item of rawFormRefs) {
+        const sub = item.sub;
+        const fOid = xmlAttr(sub, "FormOID").trim();
+        const fn = (formOidToName[fOid] || xmlAttr(sub, "FormName").trim() || fOid).trim();
+        if (fn && !mappedSeen.has(fn)) {
+          mappedSeen.add(fn);
+          mappedForms.push(fn);
         }
       }
       events.push({
@@ -3235,8 +3573,10 @@
       const frm = (xmlAttr(it, "FormName") || itemOidToForm[oid] || "").trim();
       let ftype = xmlAttr(it, "FieldType").trim().toLowerCase();
       if (!ftype) ftype = "text";
+      else if (ftype === "select") ftype = "dropdown";
+      else if (ftype === "textarea") ftype = "notes";
 
-      if (frm && varName === frm + "_complete" && (oid === frm + "_complete" || ftype === "" || ftype === "radio" || ftype === "dropdown")) {
+      if (frm && varName === frm + "_complete" && (oid === frm + "_complete" || ftype === "" || ftype === "radio" || ftype === "dropdown" || ftype === "select")) {
         continue;
       }
 
@@ -3284,10 +3624,16 @@
       } else if (ftype === "slider") {
         choicesRaw = xmlAttr(it, "SliderLabels").trim();
       } else if (ftype === "checkbox") {
-        choicesRaw = xmlAttr(it, "CheckboxChoices").trim();
-        if (!choicesRaw && oid.includes("___")) {
-          const cbCode = oid.split("___", 2)[1].trim();
-          choicesRaw = fieldLabel ? (cbCode + ", " + fieldLabel) : cbCode;
+        if (clOid && clOid in codelists) {
+          choicesRaw = codelists[clOid]
+            .map(([c, lbl]) => (lbl ? (c + ", " + lbl) : c))
+            .join(" | ");
+        } else {
+          choicesRaw = xmlAttr(it, "CheckboxChoices").trim();
+          if (!choicesRaw && oid.includes("___")) {
+            const cbCode = oid.split("___", 2)[1].trim();
+            choicesRaw = fieldLabel ? (cbCode + ", " + fieldLabel) : cbCode;
+          }
         }
       } else if (ftype === "radio" || ftype === "dropdown") {
         if (clOid && clOid in codelists) {
@@ -6613,6 +6959,8 @@ window.__REDCAP_SERVER__ = null;
     dictFileKey: null,
     dictFilename: null,
     dictSchema: null,
+    customEventOrder: null,
+    customInstrumentOrder: null,
   };
 
   const el = (id) => document.getElementById(id);
@@ -6773,6 +7121,162 @@ window.__REDCAP_SERVER__ = null;
 
     renderCheckboxGroupButtons();
     renderScopeFilters();
+    renderOrderingUi();
+  }
+
+  function mergeCanonicalOrder(customArr, baseArr) {
+    const seen = new Set();
+    const out = [];
+    for (const item of (customArr || []).concat(baseArr || [])) {
+      const s = String(item || "").trim();
+      if (s && !seen.has(s)) {
+        seen.add(s);
+        out.push(s);
+      }
+    }
+    return out;
+  }
+
+  function getActiveOrderingSource() {
+    if ((state.customEventOrder && state.customEventOrder.length > 0) || (state.customInstrumentOrder && state.customInstrumentOrder.length > 0)) {
+      return "custom";
+    }
+    if (state.inspect && state.inspect.ordering_source) {
+      return state.inspect.ordering_source;
+    }
+    return "csv";
+  }
+
+  function getEffectiveEventOrder() {
+    const base = state.inspect ? (state.inspect.canonical_events || state.inspect.events || []) : [];
+    return state.customEventOrder && state.customEventOrder.length > 0
+      ? mergeCanonicalOrder(state.customEventOrder, base)
+      : base.slice();
+  }
+
+  function getEffectiveInstrumentOrder() {
+    const base = state.inspect ? (state.inspect.canonical_instruments || state.inspect.repeat_instruments || []) : [];
+    return state.customInstrumentOrder && state.customInstrumentOrder.length > 0
+      ? mergeCanonicalOrder(state.customInstrumentOrder, base)
+      : base.slice();
+  }
+
+  function updateColumnOrderHelp() {
+    const helpEl = el("column-order-help");
+    if (!helpEl) return;
+    const mode = el("column-order-select").value;
+    helpEl.textContent = mode === "event"
+      ? "Groups all fields from Event 1 first (in canonical instrument/form order), then Event 2 on a single row."
+      : "Groups repeated slots next to each field (field__ev1, field__ev2, next_field__ev1...) in canonical form order.";
+  }
+
+  function renderOrderList(listId, items, kind) {
+    const ul = el(listId);
+    if (!ul) return;
+    ul.innerHTML = "";
+    if (!items || items.length === 0) {
+      const li = document.createElement("li");
+      li.className = "muted";
+      li.style.cssText = "font-size:12px;padding:4px;";
+      li.textContent = kind === "event" ? "No longitudinal events detected." : "No instruments / forms detected.";
+      ul.appendChild(li);
+      return;
+    }
+
+    let dragFromIdx = null;
+    items.forEach((name, idx) => {
+      const li = document.createElement("li");
+      li.className = "order-item";
+      li.draggable = true;
+      li.dataset.index = String(idx);
+
+      const handle = document.createElement("span");
+      handle.className = "order-handle";
+      handle.textContent = "\u2630";
+      handle.setAttribute("aria-hidden", "true");
+
+      const lbl = document.createElement("span");
+      lbl.className = "order-name mono";
+      lbl.textContent = name;
+      lbl.title = name;
+
+      const btnUp = document.createElement("button");
+      btnUp.type = "button";
+      btnUp.className = "order-move-btn";
+      btnUp.textContent = "\u2191";
+      btnUp.title = "Move " + name + " up";
+      btnUp.setAttribute("aria-label", "Move " + name + " up");
+      btnUp.disabled = idx === 0;
+      btnUp.addEventListener("click", () => moveOrderItem(kind, idx, idx - 1));
+
+      const btnDown = document.createElement("button");
+      btnDown.type = "button";
+      btnDown.className = "order-move-btn";
+      btnDown.textContent = "\u2193";
+      btnDown.title = "Move " + name + " down";
+      btnDown.setAttribute("aria-label", "Move " + name + " down");
+      btnDown.disabled = idx === items.length - 1;
+      btnDown.addEventListener("click", () => moveOrderItem(kind, idx, idx + 1));
+
+      li.addEventListener("dragstart", (e) => {
+        dragFromIdx = idx;
+        li.classList.add("dragging");
+        if (e.dataTransfer) {
+          e.dataTransfer.effectAllowed = "move";
+          e.dataTransfer.setData("text/plain", String(idx));
+        }
+      });
+      li.addEventListener("dragend", () => {
+        li.classList.remove("dragging");
+        ul.querySelectorAll(".drag-over").forEach((n) => n.classList.remove("drag-over"));
+      });
+      li.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        li.classList.add("drag-over");
+      });
+      li.addEventListener("dragleave", () => li.classList.remove("drag-over"));
+      li.addEventListener("drop", (e) => {
+        e.preventDefault();
+        li.classList.remove("drag-over");
+        const from = dragFromIdx !== null
+          ? dragFromIdx
+          : parseInt((e.dataTransfer && e.dataTransfer.getData("text/plain")) || "-1", 10);
+        if (from >= 0 && from !== idx) moveOrderItem(kind, from, idx);
+        dragFromIdx = null;
+      });
+
+      li.appendChild(handle);
+      li.appendChild(lbl);
+      li.appendChild(btnUp);
+      li.appendChild(btnDown);
+      ul.appendChild(li);
+    });
+  }
+
+  function moveOrderItem(kind, fromIdx, toIdx) {
+    const arr = (kind === "event" ? getEffectiveEventOrder() : getEffectiveInstrumentOrder()).slice();
+    if (fromIdx < 0 || fromIdx >= arr.length || toIdx < 0 || toIdx >= arr.length || fromIdx === toIdx) return;
+    const [moved] = arr.splice(fromIdx, 1);
+    arr.splice(toIdx, 0, moved);
+    if (kind === "event") state.customEventOrder = arr;
+    else state.customInstrumentOrder = arr;
+    renderOrderingUi();
+  }
+
+  function renderOrderingUi() {
+    const badge = el("ordering-source-badge");
+    const src = getActiveOrderingSource();
+    const labelMap = {
+      custom: "Ordering: Custom profile order",
+      metadata_xml: "Ordering: Metadata XML order",
+      data_dictionary: "Ordering: Data Dictionary order",
+      csv: "Ordering: Original CSV order",
+    };
+    if (badge) {
+      badge.textContent = labelMap[src] || labelMap.csv;
+    }
+    renderOrderList("event-order-list", getEffectiveEventOrder(), "event");
+    renderOrderList("instrument-order-list", getEffectiveInstrumentOrder(), "instrument");
   }
 
   function renderCheckboxGroupButtons() {
@@ -7017,6 +7521,8 @@ window.__REDCAP_SERVER__ = null;
       decode_labels: el("chk-decode-labels").checked,
       label_checkbox_headers: el("chk-label-cb-headers").checked,
       exclude_identifiers: el("chk-exclude-phi").checked,
+      event_order: state.customEventOrder && state.customEventOrder.length > 0 ? state.customEventOrder.slice() : null,
+      instrument_order: state.customInstrumentOrder && state.customInstrumentOrder.length > 0 ? state.customInstrumentOrder.slice() : null,
     };
   }
 
@@ -7157,7 +7663,7 @@ window.__REDCAP_SERVER__ = null;
 
   function buildProfilePayload() {
     const opts = gatherConversionOptions();
-    return {
+    const payload = {
       fields: opts.fields,
       default_mode: opts.default_mode,
       field_modes: opts.field_modes,
@@ -7169,6 +7675,13 @@ window.__REDCAP_SERVER__ = null;
       filter_events: opts.filter_events,
       filter_instruments: opts.filter_instruments,
     };
+    if (opts.event_order && opts.event_order.length > 0) {
+      payload.event_order = opts.event_order;
+    }
+    if (opts.instrument_order && opts.instrument_order.length > 0) {
+      payload.instrument_order = opts.instrument_order;
+    }
+    return payload;
   }
 
   function saveProfileFile() {
@@ -7190,12 +7703,21 @@ window.__REDCAP_SERVER__ = null;
     if (prof.column_order && window.RedcapEngine.VALID_COLUMN_ORDERS.includes(prof.column_order)) {
       el("column-order-select").value = prof.column_order;
     }
+    updateColumnOrderHelp();
     if (typeof prof.sep === "string") el("sep-input").value = prof.sep;
     if (typeof prof.tag_instance === "boolean") el("chk-tag-instance").checked = prof.tag_instance;
     if (typeof prof.include_dag === "boolean") el("chk-include-dag").checked = prof.include_dag;
 
+    state.customEventOrder = Array.isArray(prof.event_order) && prof.event_order.length > 0
+      ? prof.event_order.map((x) => String(x).trim()).filter(Boolean)
+      : null;
+    state.customInstrumentOrder = Array.isArray(prof.instrument_order) && prof.instrument_order.length > 0
+      ? prof.instrument_order.map((x) => String(x).trim()).filter(Boolean)
+      : null;
+
     if (!state.inspect) {
       state.pendingProfile = prof;
+      renderOrderingUi();
       showStatus("Profile staged. Load a REDCap CSV/TSV file to apply its field selection.", "info");
       return;
     }
@@ -7236,6 +7758,7 @@ window.__REDCAP_SERVER__ = null;
     }
 
     renderFieldsTable();
+    renderOrderingUi();
     showStatus("Applied profile (" + state.selectedFields.size + " matching fields selected).", "ok");
   }
 
@@ -8591,6 +9114,16 @@ window.__REDCAP_SERVER__ = null;
     await runValidation();
   });
 
+  el("column-order-select").addEventListener("change", updateColumnOrderHelp);
+  el("btn-reset-canonical-order").addEventListener("click", () => {
+    state.customEventOrder = null;
+    state.customInstrumentOrder = null;
+    renderOrderingUi();
+    showStatus("Reset event & instrument ordering to canonical order.", "info");
+  });
+
+  updateColumnOrderHelp();
+  renderOrderingUi();
   initEnvironmentUi();
 })();
 </script>

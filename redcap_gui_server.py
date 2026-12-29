@@ -359,6 +359,8 @@ class RedcapGuiApp:
                     decode_labels=bool(body.get("decode_labels", False)),
                     label_checkbox_headers=bool(body.get("label_checkbox_headers", False)),
                     exclude_identifiers=bool(body.get("exclude_identifiers", False)),
+                    event_order=body.get("event_order") or None,
+                    instrument_order=body.get("instrument_order") or None,
                 )
                 return self._json_response(200, res)
 
@@ -405,6 +407,8 @@ class RedcapGuiApp:
                         label_checkbox_headers=bool(body.get("label_checkbox_headers", False)),
                         exclude_identifiers=bool(body.get("exclude_identifiers", False)),
                         return_all_rows=True,
+                        event_order=body.get("event_order") or None,
+                        instrument_order=body.get("instrument_order") or None,
                     )
                     xlsx_bytes = build_converter_xlsx(res, dict_schema=dict_schema)
                     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -429,6 +433,8 @@ class RedcapGuiApp:
                         decode_labels=bool(body.get("decode_labels", False)),
                         label_checkbox_headers=bool(body.get("label_checkbox_headers", False)),
                         exclude_identifiers=bool(body.get("exclude_identifiers", False)),
+                        event_order=body.get("event_order") or None,
+                        instrument_order=body.get("instrument_order") or None,
                     )
                 if dl_id:
                     with self.lock:

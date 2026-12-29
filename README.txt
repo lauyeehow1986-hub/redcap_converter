@@ -9,9 +9,10 @@ Quick Start (Visual GUI - No CLI Needed):
   - Option B (Zero-Install Offline HTML): Double-click redcap_converter.html directly in
     Edge/Chrome on any locked-down PC (zero Python, zero scripts, 100% offline in memory).
   - Visually search/filter fields, pick per-field collapse modes, optionally attach a Data
-    Dictionary to decode coded choices / label checkbox headers / strip PHI fields,
-    choose Output Column Grouping (by field or Event 1 first then Event 2), preview 5-20
-    rows, export CSV/TSV/multi-sheet .xlsx, or switch to "Unpivot Wide -> Long".
+    Dictionary or Metadata XML (for canonical order, choice decoding, labeled checkbox
+    headers, & PHI stripping), choose Output Column Grouping (by field or Event 1 first
+    then Event 2), optionally drag-and-drop Event/Instrument order (saved in .profile.json),
+    preview 5-20 rows, export CSV/TSV/multi-sheet .xlsx, or switch to "Unpivot Wide -> Long".
   - Switch to the "Data Dictionary Diff" tab to compare any two REDCap Data Dictionary
     CSVs or Metadata-Only XML (CDISC ODM) files across separate databases (including
     arms, events, repeating configs, surveys, alerts, data quality rules, reports, MLM

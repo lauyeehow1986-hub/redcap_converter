@@ -116,6 +116,17 @@ def _load_dict_schema(
     return None
 
 
+def _dedup_preserve(items: list[str]) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for item in items:
+        s = str(item or "").strip()
+        if s and s not in seen:
+            seen.add(s)
+            out.append(s)
+    return out
+
+
 def _build_dict_lookup(schema: dict[str, Any] | None) -> dict[str, Any]:
     if not schema:
         return {
@@ -124,19 +135,36 @@ def _build_dict_lookup(schema: dict[str, Any] | None) -> dict[str, Any]:
             "decode_maps": {},
             "phi_vars": set(),
             "forms": [],
+            "canonical_forms": [],
+            "canonical_events": [],
+            "event_forms": {},
+            "repeating_instruments": set(),
+            "field_to_form": {},
+            "field_rank": {},
+            "has_xml_metadata": False,
         }
     field_meta: dict[str, dict[str, Any]] = {}
     cb_meta: dict[str, dict[str, str]] = {}
     decode_maps: dict[str, dict[str, str]] = {}
     phi_vars: set[str] = set()
+    field_to_form: dict[str, str] = {}
+    field_rank: dict[str, tuple[float, int]] = {}
+    form_max_row: dict[str, float] = {}
 
-    for f in schema.get("fields", []):
+    for idx_f, f in enumerate(schema.get("fields", []), start=1):
         v = f["variable_field_name"]
+        frm = f.get("form_name", "") or ""
+        r_idx = float(f.get("row_index") or idx_f)
         field_meta[v] = f
+        if frm:
+            field_to_form[v] = frm
+            if r_idx > form_max_row.get(frm, 0.0):
+                form_max_row[frm] = r_idx
+        field_rank[v] = (r_idx, 0)
         if str(f.get("identifier", "")).strip().lower() == "y":
             phi_vars.add(v)
         ft = f.get("field_type", "")
-        if ft in ("radio", "dropdown"):
+        if ft in ("radio", "dropdown", "select"):
             cmap = {c["code"]: c["label"] for c in f.get("choices", []) if c.get("label")}
             if cmap:
                 decode_maps[v] = cmap
@@ -145,19 +173,43 @@ def _build_dict_lookup(schema: dict[str, Any] | None) -> dict[str, Any]:
         elif ft == "truefalse":
             decode_maps[v] = {"1": "True", "0": "False"}
         elif ft == "checkbox":
-            for c in f.get("choices", []):
+            for c_idx, c in enumerate(f.get("choices", [])):
                 cb_col = f"{v}___{c['code']}"
                 cb_meta[cb_col] = {
                     "parent_variable": v,
                     "code": c["code"],
                     "choice_label": c.get("label", ""),
                 }
+                if frm:
+                    field_to_form[cb_col] = frm
+                field_rank[cb_col] = (r_idx, c_idx + 1)
+
+    canonical_forms = _dedup_preserve(list(schema.get("forms", [])))
+    for frm in canonical_forms:
+        comp_col = f"{frm}_complete"
+        if comp_col not in field_to_form:
+            field_to_form[comp_col] = frm
+        if comp_col not in field_rank:
+            field_rank[comp_col] = (form_max_row.get(frm, 0.0) + 0.5, 0)
+
+    pm = schema.get("project_metadata") or None
+    canonical_events = _dedup_preserve([e["unique_event_name"] for e in pm.get("events", [])]) if pm else []
+    event_forms = dict(pm.get("event_form_mappings", {})) if pm else {}
+    repeating_instruments = {r["form_name"] for r in pm.get("repeating_instruments", []) if r.get("form_name")} if pm else set()
+
     return {
         "field_meta": field_meta,
         "cb_meta": cb_meta,
         "decode_maps": decode_maps,
         "phi_vars": phi_vars,
-        "forms": list(schema.get("forms", [])),
+        "forms": canonical_forms,
+        "canonical_forms": canonical_forms,
+        "canonical_events": canonical_events,
+        "event_forms": event_forms,
+        "repeating_instruments": repeating_instruments,
+        "field_to_form": field_to_form,
+        "field_rank": field_rank,
+        "has_xml_metadata": bool(pm),
     }
 
 
@@ -272,7 +324,7 @@ def inspect_redcap(
                 entry["field_label"] = df.get("field_label", "")
                 entry["is_identifier"] = parent_v in dlook["phi_vars"]
             else:
-                entry["form_name"] = ""
+                entry["form_name"] = dlook["field_to_form"].get(f, "")
                 entry["field_type"] = ""
                 entry["field_label"] = ""
                 entry["is_identifier"] = False
@@ -280,6 +332,21 @@ def inspect_redcap(
                 entry["parent_variable"] = cb_info["parent_variable"]
                 entry["choice_label"] = cb_info["choice_label"]
         fields_out.append(entry)
+
+    canonical_events = _dedup_preserve(dlook["canonical_events"] + events)
+    canonical_instruments = _dedup_preserve(dlook["canonical_forms"] + repeat_instruments)
+    if dlook["canonical_events"]:
+        obs_ev_set = set(events)
+        events = [e for e in canonical_events if e in obs_ev_set]
+    if dlook["canonical_forms"]:
+        obs_ri_set = set(repeat_instruments)
+        repeat_instruments = [r for r in canonical_instruments if r in obs_ri_set]
+
+    ordering_source = (
+        "metadata_xml"
+        if dlook["has_xml_metadata"]
+        else ("data_dictionary" if schema is not None else "csv")
+    )
 
     out_inspect: dict[str, Any] = {
         "file": str(path),
@@ -296,6 +363,9 @@ def inspect_redcap(
         },
         "events": events,
         "repeat_instruments": repeat_instruments,
+        "canonical_events": canonical_events,
+        "canonical_instruments": canonical_instruments,
+        "ordering_source": ordering_source,
         "max_repeat_instance": max_instance,
         "field_count": len(fields_out),
         "fields": fields_out,
@@ -389,6 +459,8 @@ def convert_redcap(
     label_checkbox_headers: bool = False,
     exclude_identifiers: bool = False,
     return_all_rows: bool = False,
+    event_order: list[str] | None = None,
+    instrument_order: list[str] | None = None,
 ) -> dict[str, Any]:
     """Flatten a multi-line REDCap export into one line per record."""
     if default_mode not in VALID_MODES:
@@ -444,11 +516,14 @@ def convert_redcap(
     ev_filter = {e.strip().lower() for e in filter_events} if filter_events else None
     inst_filter = {i.strip().lower() for i in filter_instruments} if filter_instruments else None
 
-    # Track order of records and events
+    # Track order of records, events, and repeat instruments across ALL rows
     record_order: list[str] = []
     record_seen: set[str] = set()
-    event_order: dict[str, int] = {}
-    all_events: set[str] = set()
+    csv_events: list[str] = []
+    csv_events_seen: set[str] = set()
+    csv_repeat_instruments: list[str] = []
+    csv_ri_seen: set[str] = set()
+    has_any_dag = False
 
     for row in rows:
         rid = row.get(rec_col, "").strip()
@@ -457,14 +532,42 @@ def convert_redcap(
         if rid not in record_seen:
             record_seen.add(rid)
             record_order.append(rid)
+        if dag_col and not has_any_dag and row.get(dag_col, "").strip():
+            has_any_dag = True
         if event_col:
             ev = row.get(event_col, "").strip()
-            if ev:
-                all_events.add(ev)
-                if ev not in event_order:
-                    event_order[ev] = len(event_order)
+            if ev and ev not in csv_events_seen:
+                csv_events_seen.add(ev)
+                csv_events.append(ev)
+        if inst_name_col:
+            ri = row.get(inst_name_col, "").strip()
+            if ri and ri not in csv_ri_seen:
+                csv_ri_seen.add(ri)
+                csv_repeat_instruments.append(ri)
 
-    has_multi_events = len(all_events) > 1
+    has_multi_events = len(csv_events_seen) > 1
+
+    base_events = _dedup_preserve(dlook["canonical_events"] + csv_events)
+    base_instruments = _dedup_preserve(dlook["canonical_forms"] + csv_repeat_instruments)
+
+    custom_ev = _dedup_preserve(list(event_order)) if event_order else []
+    custom_inst = _dedup_preserve(list(instrument_order)) if instrument_order else []
+
+    resolved_event_order = _dedup_preserve(custom_ev + base_events) if custom_ev else base_events
+    resolved_instrument_order = _dedup_preserve(custom_inst + base_instruments) if custom_inst else base_instruments
+
+    if custom_ev or custom_inst:
+        ordering_source = "custom"
+    elif dlook["has_xml_metadata"]:
+        ordering_source = "metadata_xml"
+    elif schema is not None:
+        ordering_source = "data_dictionary"
+    else:
+        ordering_source = "csv"
+
+    ev_rank_map: dict[str, int] = {ev: idx for idx, ev in enumerate(resolved_event_order)}
+    inst_rank_map: dict[str, int] = {inst: idx for idx, inst in enumerate(resolved_instrument_order)}
+
     if preview_limit is not None and preview_limit > 0:
         target_records = record_order[:preview_limit]
         target_set = set(target_records)
@@ -472,23 +575,38 @@ def convert_redcap(
         target_records = record_order
         target_set = record_seen
 
-    # Collect per-record values
+    def _meta_owner_form(fname: str) -> str:
+        if fname in dlook["field_to_form"]:
+            return dlook["field_to_form"][fname]
+        if "___" in fname:
+            base_v = fname.split("___", 1)[0]
+            if base_v in dlook["field_to_form"]:
+                return dlook["field_to_form"][base_v]
+        if fname.endswith("_complete"):
+            cand = fname[:-9]
+            if cand in inst_rank_map:
+                return cand
+        return ""
+
+    # Collect per-record values (target_records only) while discovering schema/slots across ALL records
     dag_map: dict[str, str] = {}
-    # rec_data[rid][field] -> list of (sort_key, slot_key, value)
     rec_data: dict[str, dict[str, list[tuple[tuple, str, str]]]] = {
         rid: {f: [] for f in selected} for rid in target_records
     }
-    # Track max values per record and all observed slots per field
+    all_rec_counts: dict[str, dict[str, int]] = {}
     field_max_count: dict[str, int] = {f: 0 for f in selected}
     field_slots: dict[str, dict[str, tuple]] = {f: {} for f in selected}
-    field_slot_meta: dict[str, dict[str, tuple[int, str, tuple[int, int, str]]]] = {f: {} for f in selected}
+    field_slot_meta: dict[str, dict[str, tuple[int, int, tuple[int, int, str]]]] = {f: {} for f in selected}
     field_events: dict[str, set[str]] = {f: set() for f in selected}
+    field_obs_inst: dict[str, str] = {}
+    form_first_slot_meta: dict[str, tuple[int, int, tuple[int, int, str]]] = {}
 
     for row_idx, row in enumerate(rows):
         rid = row.get(rec_col, "").strip()
-        if rid not in target_set:
+        if not rid:
             continue
-        if dag_col and rid not in dag_map:
+        is_target = rid in target_set
+        if is_target and dag_col and rid not in dag_map:
             dv = row.get(dag_col, "").strip()
             if dv:
                 dag_map[rid] = dv
@@ -503,31 +621,88 @@ def convert_redcap(
             continue
 
         slot = _build_slot_key(ev, ri, rn, has_multi_events)
-        ev_rank = event_order.get(ev, 999999)
-        skey = (ev_rank, ri, _parse_int_safe(rn), row_idx)
-        col_gkey = (ev_rank, ri, _instance_sort_key(rn))
+        ev_rank = ev_rank_map.get(ev, len(ev_rank_map)) if ev else 0
+        row_ri_rank = inst_rank_map[ri] if (ri and ri in inst_rank_map) else -1
+        inst_sort = _instance_sort_key(rn)
+        int_rn = _parse_int_safe(rn)
+
+        rc_bucket = all_rec_counts.get(rid)
+        if rc_bucket is None:
+            rc_bucket = {}
+            all_rec_counts[rid] = rc_bucket
 
         for f in selected:
             val = row.get(f, "").strip()
             if val != "":
-                lst = rec_data[rid][f]
-                lst.append((skey, slot, val))
-                if len(lst) > field_max_count[f]:
-                    field_max_count[f] = len(lst)
+                owner_f = _meta_owner_form(f) or ri
+                if not ri and owner_f and owner_f in inst_rank_map:
+                    eff_ri_rank = inst_rank_map[owner_f]
+                else:
+                    eff_ri_rank = row_ri_rank
+                skey = (ev_rank, eff_ri_rank, int_rn, row_idx)
+                col_gkey = (ev_rank, eff_ri_rank, inst_sort)
+
+                if is_target:
+                    rec_data[rid][f].append((skey, slot, val))
+                new_cnt = rc_bucket.get(f, 0) + 1
+                rc_bucket[f] = new_cnt
+                if new_cnt > field_max_count[f]:
+                    field_max_count[f] = new_cnt
                 if ev:
                     field_events[f].add(ev)
+                if ri and f not in field_obs_inst:
+                    field_obs_inst[f] = ri
+                if owner_f:
+                    prev_fm = form_first_slot_meta.get(owner_f)
+                    if prev_fm is None or col_gkey < prev_fm:
+                        form_first_slot_meta[owner_f] = col_gkey
                 if slot not in field_slots[f] or skey < field_slots[f][slot]:
                     field_slots[f][slot] = skey
                     field_slot_meta[f][slot] = col_gkey
 
+    # Resolve owning form for every selected field (including completely blank columns)
+    owner_form_map: dict[str, str] = {}
+    for f in selected:
+        owner_form_map[f] = _meta_owner_form(f) or field_obs_inst.get(f, "")
+
+    # Only forward-fill unknown blank fields from a preceding repeating instrument/form when metadata is absent
+    last_known_form = ""
+    for f in selected:
+        if owner_form_map[f]:
+            last_known_form = owner_form_map[f]
+        elif last_known_form:
+            owner_form_map[f] = last_known_form
+
+    # Sort selected fields canonically when Metadata XML, Data Dictionary, or custom instrument_order is active
+    if custom_inst or schema is not None:
+        selected_indexed = list(enumerate(selected))
+
+        def _selected_sort_key(pair: tuple[int, str]) -> tuple[int, float, int, int]:
+            orig_i, fname = pair
+            ofrm = owner_form_map.get(fname, "")
+            ri_rk = inst_rank_map[ofrm] if (ofrm and ofrm in inst_rank_map) else -1
+            if fname in dlook["field_rank"]:
+                fr_main, fr_sub = dlook["field_rank"][fname]
+            elif "___" in fname and fname.split("___", 1)[0] in dlook["field_rank"]:
+                base_v = fname.split("___", 1)[0]
+                fr_main, _ = dlook["field_rank"][base_v]
+                fr_sub = 1 + orig_i
+            else:
+                fr_main, fr_sub = (999999.0, orig_i)
+            return (ri_rk, fr_main, fr_sub, orig_i)
+
+        selected_indexed.sort(key=_selected_sort_key)
+        selected = [fname for _, fname in selected_indexed]
+
     # Build output schema
     out_headers: list[str] = [rec_col]
-    if include_dag and dag_col and dag_map:
+    has_dag_out = include_dag and bool(dag_col) and has_any_dag
+    if has_dag_out:
         out_headers.append(dag_col)
 
     resolved_modes: dict[str, str] = {}
     wide_cols_map: dict[str, list[tuple[str, str]]] = {}  # field -> [(slot, col_name)]
-    col_entries: list[tuple[tuple[int, str, tuple[int, int, str], int], str]] = []
+    col_entries: list[tuple[tuple[int, int, tuple[int, int, str], int], str]] = []
 
     def _header_name(field_name: str, slot: str | None = None) -> str:
         base_name = field_name
@@ -538,6 +713,39 @@ def convert_redcap(
         if slot and slot != "base":
             return f"{base_name}__{slot}"
         return base_name
+
+    # Pre-resolve anchoring gkey for every non-wide / blank field (NO 999998/999999 push-to-end)
+    resolved_field_gkey: dict[str, tuple[int, int, tuple[int, int, str]] | None] = {}
+    for f in selected:
+        if field_slot_meta[f]:
+            resolved_field_gkey[f] = min(field_slot_meta[f].values())
+        else:
+            ofrm = owner_form_map.get(f, "")
+            ri_rk = inst_rank_map[ofrm] if (ofrm and ofrm in inst_rank_map) else -1
+            if ofrm and ofrm in form_first_slot_meta:
+                resolved_field_gkey[f] = form_first_slot_meta[ofrm]
+            elif ofrm and dlook["event_forms"]:
+                ev_hits = [
+                    ev_rank_map[ev_name]
+                    for ev_name in resolved_event_order
+                    if ofrm in dlook["event_forms"].get(ev_name, []) and ev_name in ev_rank_map
+                ]
+                resolved_field_gkey[f] = (min(ev_hits) if ev_hits else 0, ri_rk, (0, 0, ""))
+            else:
+                resolved_field_gkey[f] = None
+
+    last_gkey: tuple[int, int, tuple[int, int, str]] | None = None
+    for f in selected:
+        if resolved_field_gkey[f] is not None:
+            last_gkey = resolved_field_gkey[f]
+        elif last_gkey is not None:
+            resolved_field_gkey[f] = last_gkey
+    next_gkey: tuple[int, int, tuple[int, int, str]] | None = None
+    for f in reversed(selected):
+        if resolved_field_gkey[f] is not None:
+            next_gkey = resolved_field_gkey[f]
+        elif next_gkey is not None:
+            resolved_field_gkey[f] = next_gkey
 
     for field_idx, f in enumerate(selected):
         m = fmodes.get(f, default_mode)
@@ -556,12 +764,9 @@ def convert_redcap(
                 col_entries.append(((*gkey, field_idx), col_name))
             wide_cols_map[f] = pairs
         else:
-            if not field_slot_meta[f]:
-                gkey = (999999, "", (0, 0, ""))
-            elif len(field_events[f]) > 1:
-                gkey = (999998, "", (0, 0, ""))
-            else:
-                gkey = min(field_slot_meta[f].values())
+            ofrm = owner_form_map.get(f, "")
+            ri_rk = inst_rank_map[ofrm] if (ofrm and ofrm in inst_rank_map) else -1
+            gkey = resolved_field_gkey[f] or (0, ri_rk, (0, 0, ""))
             col_entries.append(((*gkey, field_idx), _header_name(f, None)))
 
     if column_order == "event":
@@ -580,7 +785,7 @@ def convert_redcap(
     out_rows: list[dict[str, str]] = []
     for rid in target_records:
         row_vals: dict[str, str] = {rec_col: rid}
-        if include_dag and dag_col and dag_map:
+        if has_dag_out:
             row_vals[dag_col] = dag_map.get(rid, "")
 
         for f in selected:
@@ -624,6 +829,9 @@ def convert_redcap(
         "output_columns": out_headers,
         "resolved_modes": resolved_modes,
         "column_order": column_order,
+        "ordering_source": ordering_source,
+        "resolved_event_order": resolved_event_order,
+        "resolved_instrument_order": resolved_instrument_order,
         "preview_rows": out_rows[:10] if preview_limit is not None else out_rows[:3],
     }
     if schema is not None:
@@ -686,6 +894,21 @@ def _parse_slot_str(
     return (rem, "", "")
 
 
+def _split_wide_col(col_name: str) -> tuple[str, str]:
+    """Split 'base_field__slot_suffix' on the last double-underscore that is NOT part of '___'."""
+    search_end = len(col_name)
+    while True:
+        idx = col_name.rfind("__", 0, search_end)
+        if idx <= 0:
+            return (col_name, "")
+        prev_is_us = col_name[idx - 1] == "_"
+        after_idx = idx + 2
+        next_is_us = after_idx >= len(col_name) or col_name[after_idx] == "_"
+        if not prev_is_us and not next_is_us:
+            return (col_name[:idx], col_name[after_idx:])
+        search_end = idx
+
+
 def unpivot_singleline(
     input_source: str | Path,
     output_path: str | Path | None = None,
@@ -730,20 +953,22 @@ def unpivot_singleline(
     col_specs: list[tuple[str, str, tuple[str, str, str]]] = []
     any_event = False
     event_order: dict[str, int] = {}
+    inst_order: dict[str, int] = {inst: idx for idx, inst in enumerate(_dedup_preserve(known_instruments or []))}
 
     for h in headers:
         if not h or h == rec_col or h == dag_col:
             continue
-        if "__" in h:
-            bf, slot_str = h.split("__", 1)
+        bf, slot_str = _split_wide_col(h)
+        if slot_str:
             ev, ri, rn = _parse_slot_str(slot_str, known_events=known_events, known_instruments=known_instruments)
         else:
-            bf = h
             ev, ri, rn = ("", "", "")
         if ev:
             any_event = True
             if ev not in event_order:
                 event_order[ev] = len(event_order)
+        if ri and ri not in inst_order:
+            inst_order[ri] = len(inst_order)
         if bf not in base_seen:
             base_seen.add(bf)
             base_fields.append(bf)
@@ -779,11 +1004,12 @@ def unpivot_singleline(
         if not slot_data:
             slot_data[("", "", "")] = {}
 
-        def _slot_sort_key(st: tuple[str, str, str]) -> tuple[int, int, str, tuple[int, int, str]]:
+        def _slot_sort_key(st: tuple[str, str, str]) -> tuple[int, int, int, tuple[int, int, str]]:
             ev_s, ri_s, rn_s = st
             is_base = 0 if st == ("", "", "") else 1
             ev_rk = event_order.get(ev_s, 999999) if ev_s else -1
-            return (is_base, ev_rk, ri_s, _instance_sort_key(rn_s))
+            ri_rk = inst_order.get(ri_s, 999999) if ri_s else -1
+            return (is_base, ev_rk, ri_rk, _instance_sort_key(rn_s))
 
         for ev_s, ri_s, rn_s in sorted(slot_data.keys(), key=_slot_sort_key):
             long_row: dict[str, str] = {h: "" for h in out_headers}
@@ -970,6 +1196,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--tag-instance", action="store_true", help="Prefix joined values with [slot]")
     ap.add_argument("--events", help="Comma-separated event names to include")
     ap.add_argument("--instruments", help="Comma-separated repeat instruments to include")
+    ap.add_argument("--event-order", help="Comma-separated custom event order override")
+    ap.add_argument("--instrument-order", help="Comma-separated custom instrument order override")
     ap.add_argument("--profile", help="Load field selection & modes from a JSON profile")
     ap.add_argument("--dictionary", help="Optional Data Dictionary CSV/TSV or ODM XML for decoding & PHI stripping")
     ap.add_argument("--decode-labels", action="store_true", help="Decode radio/dropdown/yesno/truefalse codes using dictionary")
@@ -1015,6 +1243,8 @@ def main(argv: list[str] | None = None) -> int:
     decode_labels = args.decode_labels
     label_cb = args.label_checkbox_headers
     exclude_phi = args.exclude_phi
+    event_order_list: list[str] | None = None
+    instrument_order_list: list[str] | None = None
 
     if args.profile:
         prof = json.loads(Path(args.profile).read_text(encoding="utf-8"))
@@ -1032,6 +1262,15 @@ def main(argv: list[str] | None = None) -> int:
             label_cb = bool(prof["label_checkbox_headers"])
         if not exclude_phi and prof.get("exclude_identifiers"):
             exclude_phi = bool(prof["exclude_identifiers"])
+        if isinstance(prof.get("event_order"), list) and prof["event_order"]:
+            event_order_list = [str(x) for x in prof["event_order"] if str(x).strip()]
+        if isinstance(prof.get("instrument_order"), list) and prof["instrument_order"]:
+            instrument_order_list = [str(x) for x in prof["instrument_order"] if str(x).strip()]
+
+    if args.event_order:
+        event_order_list = [e.strip() for e in args.event_order.split(",") if e.strip()]
+    if args.instrument_order:
+        instrument_order_list = [i.strip() for i in args.instrument_order.split(",") if i.strip()]
 
     if args.column_order:
         column_order = args.column_order
@@ -1067,6 +1306,8 @@ def main(argv: list[str] | None = None) -> int:
         decode_labels=decode_labels,
         label_checkbox_headers=label_cb,
         exclude_identifiers=exclude_phi,
+        event_order=event_order_list,
+        instrument_order=instrument_order_list,
     )
     print(json.dumps(res, indent=2))
     return 0

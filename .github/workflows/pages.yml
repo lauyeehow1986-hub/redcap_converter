@@ -38,6 +38,7 @@ jobs:
           python test_dict_diff_and_parity.py --require-live-socket
           python test_migrate_and_validate.py --require-live-socket
           python test_xlsx_and_unpivot.py --require-live-socket
+          python test_canonical_ordering.py --require-live-socket
 
       - name: Stage static GitHub Pages site
         run: |
