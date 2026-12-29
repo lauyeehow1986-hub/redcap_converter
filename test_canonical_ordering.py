@@ -865,6 +865,136 @@ process.stdout.write(JSON.stringify({
     )
 
 
+def test_unseen_realworld_regressions(td: Path) -> None:
+    """Regression tests for real-world edge cases discovered on unseen open-source REDCap exports."""
+    # 1. XML CodeList redcap:CheckboxChoices + TextValidationType="float" -> "number"
+    xml_cb = td / "real_cb_float.xml"
+    xml_cb.write_text(
+        """<?xml version="1.0" encoding="UTF-8"?>
+<ODM xmlns="http://www.cdisc.org/ns/odm/v1.3" xmlns:redcap="https://projectredcap.org" ODMVersion="1.3.1">
+  <Study OID="Project.RealCb">
+    <GlobalVariables><StudyName>Real CB &amp; Float</StudyName></GlobalVariables>
+    <MetaDataVersion OID="Metadata.RealCb" Name="Real CB &amp; Float" redcap:RecordIdField="record_id">
+      <FormDef OID="Form.intake" Name="Intake" Repeating="No" redcap:FormName="intake">
+        <ItemGroupRef ItemGroupOID="intake.record_id" Mandatory="No"/>
+      </FormDef>
+      <ItemGroupDef OID="intake.record_id" Name="Intake" Repeating="No">
+        <ItemRef ItemOID="record_id" Mandatory="No" redcap:Variable="record_id"/>
+        <ItemRef ItemOID="height" Mandatory="No" redcap:Variable="height"/>
+        <ItemRef ItemOID="race___1" Mandatory="No" redcap:Variable="race"/>
+        <ItemRef ItemOID="race___2" Mandatory="No" redcap:Variable="race"/>
+      </ItemGroupDef>
+      <ItemDef OID="record_id" Name="record_id" DataType="text" redcap:Variable="record_id" redcap:FieldType="text">
+        <Question><TranslatedText>Record ID</TranslatedText></Question>
+      </ItemDef>
+      <ItemDef OID="height" Name="height" DataType="float" redcap:Variable="height" redcap:FieldType="text" redcap:TextValidationType="float">
+        <Question><TranslatedText>Height (cm)</TranslatedText></Question>
+      </ItemDef>
+      <ItemDef OID="race___1" Name="race___1" DataType="boolean" redcap:Variable="race" redcap:FieldType="checkbox">
+        <Question><TranslatedText>Race</TranslatedText></Question>
+        <CodeListRef CodeListOID="race___1.choices"/>
+      </ItemDef>
+      <ItemDef OID="race___2" Name="race___2" DataType="boolean" redcap:Variable="race" redcap:FieldType="checkbox">
+        <Question><TranslatedText>Race</TranslatedText></Question>
+        <CodeListRef CodeListOID="race___2.choices"/>
+      </ItemDef>
+      <CodeList OID="race___1.choices" Name="race___1" DataType="boolean" redcap:Variable="race" redcap:CheckboxChoices="1, Alpha|2, Beta">
+        <CodeListItem CodedValue="1"><Decode><TranslatedText>Checked</TranslatedText></Decode></CodeListItem>
+        <CodeListItem CodedValue="0"><Decode><TranslatedText>Unchecked</TranslatedText></Decode></CodeListItem>
+      </CodeList>
+      <CodeList OID="race___2.choices" Name="race___2" DataType="boolean" redcap:Variable="race" redcap:CheckboxChoices="1, Alpha|2, Beta">
+        <CodeListItem CodedValue="1"><Decode><TranslatedText>Checked</TranslatedText></Decode></CodeListItem>
+        <CodeListItem CodedValue="0"><Decode><TranslatedText>Unchecked</TranslatedText></Decode></CodeListItem>
+      </CodeList>
+    </MetaDataVersion>
+  </Study>
+</ODM>""",
+        encoding="utf-8",
+    )
+    py_schema = parse_dictionary_any(xml_cb)
+    fmap = {f["variable_field_name"]: f for f in py_schema["fields"]}
+    assert fmap["height"]["text_validation_type_or_show_slider_number"] == "number"
+    assert fmap["race"]["choices_calculations_or_slider_labels"] == "1, Alpha | 2, Beta"
+
+    # 2. Leading blank header "" (e.g. R write.csv()) + trailing blank line "\n\n"
+    r_csv = td / "r_export_blank_lead.csv"
+    r_csv.write_text(
+        '"","record_id","height","race___1","race___2"\n'
+        '"1","AAAA","170.5","1","0"\n'
+        '"2","BBBB","165.0","0","1"\n'
+        '\n',
+        encoding="utf-8",
+    )
+    py_ins = inspect_redcap(r_csv, dictionary_schema=py_schema)
+    assert py_ins["id_col"] == "record_id"
+    assert py_ins["total_rows"] == 2
+    assert py_ins["unique_records"] == 2
+
+    py_conv = convert_redcap(
+        r_csv,
+        dictionary_schema=py_schema,
+        label_checkbox_headers=True,
+        return_all_rows=True,
+    )
+    assert py_conv["output_rows"] == py_conv["unique_records_total"] == 2
+    assert py_conv["output_columns"] == ["record_id", "height", "race___1_alpha", "race___2_beta"]
+    assert [r["record_id"] for r in py_conv["all_rows"]] == ["AAAA", "BBBB"]
+
+    # Validate Python-side on leading-blank CSV
+    from redcap_validate import validate_redcap_data  # noqa: E402
+    py_val = validate_redcap_data(r_csv, py_schema)
+    assert py_val["summary"]["critical"] == 0
+    assert py_val["summary"]["high"] == 0
+
+    # JS parity check
+    html_raw = HTML_PATH.read_text(encoding="utf-8")
+    engines_js = _extract_js_engines(html_raw)
+    v_start = html_raw.find("// REDCAP_VALIDATE_ENGINE_START")
+    v_end = html_raw.find("// REDCAP_VALIDATE_ENGINE_END")
+    assert v_start != -1 and v_end != -1 and v_end > v_start
+    engines_js = engines_js + "\n" + html_raw[v_start:v_end]
+    js_reg = td / "reg_parity.mjs"
+    js_reg.write_text(
+        'import fs from "node:fs";\n'
+        + engines_js
+        + "\n"
+        + """
+const [xmlPath, csvPath] = process.argv.slice(2);
+const xmlTxt = fs.readFileSync(xmlPath, "utf-8");
+const csvTxt = fs.readFileSync(csvPath, "utf-8");
+const schema = globalThis.RedcapDictDiff.parseDictionaryAnyText(xmlTxt, "real", "real_cb_float.xml");
+const ins = globalThis.RedcapEngine.inspectRedcapText(csvTxt, { filename: "r_export.csv", dictionary_schema: schema });
+const conv = globalThis.RedcapEngine.convertRedcapText(csvTxt, {
+  filename: "r_export.csv",
+  dictionary_schema: schema,
+  label_checkbox_headers: true,
+  return_all_rows: true,
+});
+const val = globalThis.RedcapValidate.validateRedcapData(csvTxt, schema, { filename: "r_export.csv" });
+process.stdout.write(JSON.stringify({ schema, ins, conv, val }));
+""",
+        encoding="utf-8",
+    )
+    proc = subprocess.run(
+        ["node", str(js_reg), str(xml_cb), str(r_csv)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    js_out = json.loads(proc.stdout)
+    jfmap = {f["variable_field_name"]: f for f in js_out["schema"]["fields"]}
+    assert jfmap["height"]["text_validation_type_or_show_slider_number"] == "number"
+    assert jfmap["race"]["choices_calculations_or_slider_labels"] == "1, Alpha | 2, Beta"
+    assert js_out["ins"]["id_col"] == "record_id"
+    assert js_out["ins"]["total_rows"] == 2
+    assert js_out["ins"]["unique_records"] == 2
+    assert js_out["conv"]["output_rows"] == 2
+    assert js_out["conv"]["output_columns"] == py_conv["output_columns"]
+    assert [r["record_id"] for r in js_out["conv"]["all_rows"]] == ["AAAA", "BBBB"]
+    assert js_out["val"]["summary"] == py_val["summary"]
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--require-live-socket", action="store_true")
@@ -873,6 +1003,7 @@ def main() -> int:
         td = Path(tmp)
         test_canonical_ordering_all_sources(td)
         test_stress_csv_and_xml(td)
+        test_unseen_realworld_regressions(td)
         if args.require_live_socket:
             data_p = td / "redcap_dummy_data.csv"
             xml_p = td / "redcap_dummy_metadata.xml"

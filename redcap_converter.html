@@ -1468,6 +1468,7 @@
     const rows = [];
     for (let rIdx = 1; rIdx < rawRows.length; rIdx += 1) {
       const raw = rawRows[rIdx];
+      if (raw.length === 1 && raw[0] === "") continue;
       const obj = Object.create(null);
       for (let cIdx = 0; cIdx < headers.length; cIdx += 1) {
         const key = headers[cIdx];
@@ -1761,7 +1762,7 @@
     const dlook = buildDictLookup(dictSchema);
     const delim = o.delimiter || detectDelimiter(text, o.filename);
     const { headers, rows } = parseDelimited(text, delim);
-    const recCol = o.id_col && headers.includes(o.id_col) ? o.id_col : headers[0];
+    const recCol = o.id_col && headers.includes(o.id_col) ? o.id_col : (headers.find((h) => h) || headers[0]);
     const eventCol = findCol(headers, SYS_EVENT_COLS);
     const instNameCol = findCol(headers, SYS_INST_NAME_COLS);
     const instNumCol = findCol(headers, SYS_INST_NUM_COLS);
@@ -1944,7 +1945,7 @@
 
     const delim = o.delimiter || detectDelimiter(text, o.filename);
     const { headers, rows } = parseDelimited(text, delim);
-    const recCol = o.id_col && headers.includes(o.id_col) ? o.id_col : headers[0];
+    const recCol = o.id_col && headers.includes(o.id_col) ? o.id_col : (headers.find((h) => h) || headers[0]);
     const eventCol = findCol(headers, SYS_EVENT_COLS);
     const instNameCol = findCol(headers, SYS_INST_NAME_COLS);
     const instNumCol = findCol(headers, SYS_INST_NUM_COLS);
@@ -2444,7 +2445,7 @@
     if (!headers || headers.length === 0) {
       throw new Error("Input CSV has no columns.");
     }
-    const recCol = o.id_col && headers.includes(o.id_col) ? o.id_col : headers[0];
+    const recCol = o.id_col && headers.includes(o.id_col) ? o.id_col : (headers.find((h) => h) || headers[0]);
     const dagCol = findCol(headers, SYS_DAG_COLS);
     const knownEvents = o.known_events || null;
     const knownInstruments = o.known_instruments || null;
@@ -3385,6 +3386,7 @@
     const itemGroupDefs = Object.create(null);
     const itemDefs = [];
     const codelists = Object.create(null);
+    const codelistCbChoices = Object.create(null);
     const protocolEventOrder = Object.create(null);
 
     for (const child of mdvEl.children || []) {
@@ -3410,6 +3412,10 @@
       else if (loc === "CodeList") {
         const clOid = xmlAttr(child, "OID").trim();
         if (clOid) {
+          const cbAttr = xmlAttr(child, "CheckboxChoices").trim();
+          if (cbAttr) {
+            codelistCbChoices[clOid] = cbAttr.split("|").map((p) => p.trim()).filter(Boolean).join(" | ");
+          }
           const clItems = [];
           for (const cli of child.children || []) {
             if (cli.local === "CodeListItem") {
@@ -3624,16 +3630,16 @@
       } else if (ftype === "slider") {
         choicesRaw = xmlAttr(it, "SliderLabels").trim();
       } else if (ftype === "checkbox") {
-        if (clOid && clOid in codelists) {
+        const cbAttr = codelistCbChoices[clOid] || xmlAttr(it, "CheckboxChoices").trim();
+        if (cbAttr) {
+          choicesRaw = cbAttr.split("|").map((p) => p.trim()).filter(Boolean).join(" | ");
+        } else if (clOid && clOid in codelists) {
           choicesRaw = codelists[clOid]
             .map(([c, lbl]) => (lbl ? (c + ", " + lbl) : c))
             .join(" | ");
-        } else {
-          choicesRaw = xmlAttr(it, "CheckboxChoices").trim();
-          if (!choicesRaw && oid.includes("___")) {
-            const cbCode = oid.split("___", 2)[1].trim();
-            choicesRaw = fieldLabel ? (cbCode + ", " + fieldLabel) : cbCode;
-          }
+        } else if (oid.includes("___")) {
+          const cbCode = oid.split("___", 2)[1].trim();
+          choicesRaw = fieldLabel ? (cbCode + ", " + fieldLabel) : cbCode;
         }
       } else if (ftype === "radio" || ftype === "dropdown") {
         if (clOid && clOid in codelists) {
@@ -3645,6 +3651,7 @@
 
       let vtype = xmlAttr(it, "TextValidationType").trim();
       if (vtype.toLowerCase() === "int") vtype = "integer";
+      else if (vtype.toLowerCase() === "float") vtype = "number";
       if (ftype === "slider" && !vtype && boolFlag(xmlAttr(it, "ShowSliderNumber"))) vtype = "y";
       else if (ftype === "dropdown" && !vtype && boolFlag(xmlAttr(it, "Autocomplete"))) vtype = "autocomplete";
 
@@ -6042,7 +6049,7 @@
       dataRows.push(rowObj);
     }
 
-    const recCol = headers[0];
+    const recCol = headers.find((h) => h) || headers[0];
     const eventCol = findCol(headers, SYS_EVENT_COLS);
     const instNameCol = findCol(headers, SYS_INST_NAME_COLS);
     const instNumCol = findCol(headers, SYS_INST_NUM_COLS);

@@ -714,6 +714,7 @@ def parse_dictionary_xml(
     item_group_defs: dict[str, Any] = {}
     item_defs: list[Any] = []
     codelists: dict[str, list[tuple[str, str]]] = {}
+    codelist_cb_choices: dict[str, str] = {}
     protocol_event_order: dict[str, int] = {}
 
     for child in mdv_el:
@@ -738,6 +739,11 @@ def parse_dictionary_xml(
         elif loc == "CodeList":
             cl_oid = _xml_attr(child, "OID").strip()
             if cl_oid:
+                cb_attr = _xml_attr(child, "CheckboxChoices").strip()
+                if cb_attr:
+                    codelist_cb_choices[cl_oid] = " | ".join(
+                        p.strip() for p in cb_attr.split("|") if p.strip()
+                    )
                 cl_items: list[tuple[str, str]] = []
                 for cli in child:
                     if _xml_local(cli.tag) == "CodeListItem":
@@ -932,13 +938,14 @@ def parse_dictionary_xml(
         elif ftype == "slider":
             choices_raw = _xml_attr(it, "SliderLabels").strip()
         elif ftype == "checkbox":
-            if cl_oid and cl_oid in codelists:
+            cb_attr = codelist_cb_choices.get(cl_oid, "") or _xml_attr(it, "CheckboxChoices").strip()
+            if cb_attr:
+                choices_raw = " | ".join(p.strip() for p in cb_attr.split("|") if p.strip())
+            elif cl_oid and cl_oid in codelists:
                 choices_raw = " | ".join(f"{c}, {lbl}" if lbl else c for c, lbl in codelists[cl_oid])
-            else:
-                choices_raw = _xml_attr(it, "CheckboxChoices").strip()
-                if not choices_raw and "___" in oid:
-                    cb_code = oid.split("___", 1)[1].strip()
-                    choices_raw = f"{cb_code}, {field_label}" if field_label else cb_code
+            elif "___" in oid:
+                cb_code = oid.split("___", 1)[1].strip()
+                choices_raw = f"{cb_code}, {field_label}" if field_label else cb_code
         elif ftype in ("radio", "dropdown"):
             if cl_oid and cl_oid in codelists:
                 choices_raw = " | ".join(f"{c}, {lbl}" if lbl else c for c, lbl in codelists[cl_oid])
@@ -948,6 +955,8 @@ def parse_dictionary_xml(
         vtype = _xml_attr(it, "TextValidationType").strip()
         if vtype.lower() == "int":
             vtype = "integer"
+        elif vtype.lower() == "float":
+            vtype = "number"
         if ftype == "slider" and not vtype:
             if _bool_flag(_xml_attr(it, "ShowSliderNumber")):
                 vtype = "y"

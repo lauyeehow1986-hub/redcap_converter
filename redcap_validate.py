@@ -170,7 +170,7 @@ def validate_redcap_data(
         }
         data_rows.append(row_obj)
 
-    rec_col = headers[0]
+    rec_col = next((h for h in headers if h), headers[0])
     event_col = _find_col(headers, SYS_EVENT_COLS)
     inst_name_col = _find_col(headers, SYS_INST_NAME_COLS)
     inst_num_col = _find_col(headers, SYS_INST_NUM_COLS)

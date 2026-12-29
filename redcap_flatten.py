@@ -224,7 +224,7 @@ def inspect_redcap(
     schema = _load_dict_schema(dictionary_path, dictionary_schema)
     dlook = _build_dict_lookup(schema)
     headers, rows, delim = _read_rows(path, delimiter)
-    rec_col = id_col if (id_col and id_col in headers) else headers[0]
+    rec_col = id_col if (id_col and id_col in headers) else next((h for h in headers if h), headers[0])
     event_col = _find_col(headers, SYS_EVENT_COLS)
     inst_name_col = _find_col(headers, SYS_INST_NAME_COLS)
     inst_num_col = _find_col(headers, SYS_INST_NUM_COLS)
@@ -471,7 +471,7 @@ def convert_redcap(
     schema = _load_dict_schema(dictionary_path, dictionary_schema)
     dlook = _build_dict_lookup(schema)
     headers, rows, delim = _read_rows(input_path, delimiter)
-    rec_col = id_col if (id_col and id_col in headers) else headers[0]
+    rec_col = id_col if (id_col and id_col in headers) else next((h for h in headers if h), headers[0])
     event_col = _find_col(headers, SYS_EVENT_COLS)
     inst_name_col = _find_col(headers, SYS_INST_NAME_COLS)
     inst_num_col = _find_col(headers, SYS_INST_NUM_COLS)
@@ -945,7 +945,7 @@ def unpivot_singleline(
     if not headers:
         raise ValueError("Input CSV has no columns.")
 
-    rec_col = id_col if (id_col and id_col in headers) else headers[0]
+    rec_col = id_col if (id_col and id_col in headers) else next((h for h in headers if h), headers[0])
     dag_col = _find_col(headers, SYS_DAG_COLS)
 
     base_fields: list[str] = []
