@@ -49,6 +49,10 @@ from redcap_migrate import (  # noqa: E402
     render_crosswalk_csv,
     render_migration_script_py,
 )
+from redcap_sample_gen import (  # noqa: E402
+    generate_sample_csv,
+    run_converter_diagnostics,
+)
 from redcap_validate import (  # noqa: E402
     render_validation_csv,
     render_validation_html,
@@ -509,6 +513,63 @@ class RedcapGuiApp:
                     ignore_same_form_reorder=bool(body.get("ignore_same_form_reorder", False)),
                 )
                 return self._json_response(200, diff_res)
+
+            if parsed.path == "/api/generate_sample":
+                dict_path, dict_fname = self._resolve_file(
+                    body.get("dict_file_key"),
+                    body.get("dictionary_path"),
+                    "XML/Dictionary",
+                )
+                schema = parse_dictionary_any(dict_path, label=dict_fname)
+                num_records = int(body.get("num_records", 5))
+                export_format = str(body.get("export_format", "raw"))
+                max_repeat = int(body.get("max_repeat", 3))
+                include_stress_cases = bool(body.get("include_stress_cases", True))
+                seed = int(body.get("seed", 42))
+                include_dag = bool(body.get("include_dag", False))
+                do_diag = bool(body.get("run_diagnostics", False))
+                do_load = bool(body.get("load_into_converter", False))
+                include_csv = bool(body.get("include_csv_text", False))
+
+                sample = generate_sample_csv(
+                    schema,
+                    num_records=num_records,
+                    export_format=export_format,
+                    max_repeat=max_repeat,
+                    include_stress_cases=include_stress_cases,
+                    seed=seed,
+                    include_dag=include_dag,
+                )
+                sample_meta = {k: v for k, v in sample.items() if k != "csv_text"}
+                resp_payload: dict[str, Any] = {
+                    "sample": sample_meta,
+                    "dict_file_key": body.get("dict_file_key"),
+                    "dict_filename": dict_fname,
+                }
+                if include_csv:
+                    resp_payload["csv_text"] = sample["csv_text"]
+                if do_load:
+                    gen_key = secrets.token_urlsafe(12)
+                    gen_fname = _safe_filename(sample["filename_suggestion"], "synthetic_sample.csv")
+                    gen_path = self.temp_dir / f"gen_{gen_key}_{gen_fname}"
+                    gen_path.write_text("\ufeff" + sample["csv_text"].replace("\n", "\r\n"), encoding="utf-8", newline="")
+                    with self.lock:
+                        self.uploaded_files[gen_key] = {"path": str(gen_path), "filename": gen_fname}
+                    insp = inspect_redcap(gen_path, dictionary_schema=schema)
+                    resp_payload["file_key"] = gen_key
+                    resp_payload["filename"] = gen_fname
+                    resp_payload["inspect"] = insp
+                if do_diag:
+                    resp_payload["diagnostics"] = run_converter_diagnostics(
+                        schema,
+                        num_records=num_records,
+                        export_format=export_format,
+                        max_repeat=max_repeat,
+                        include_stress_cases=include_stress_cases,
+                        seed=seed,
+                        include_dag=include_dag,
+                    )
+                return self._json_response(200, resp_payload)
 
             if parsed.path == "/api/dict/report":
                 path_a, fname_a = self._resolve_file(body.get("file_key_a"), body.get("input_path_a"), "A")

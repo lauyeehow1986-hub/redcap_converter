@@ -25,7 +25,7 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Run all 5 verification test suites
+      - name: Run all 7 verification test suites
         run: |
           python test_redcap_flatten.py
           python test_gui_and_parity.py --require-live-socket
@@ -33,6 +33,7 @@ jobs:
           python test_migrate_and_validate.py --require-live-socket
           python test_xlsx_and_unpivot.py --require-live-socket
           python test_canonical_ordering.py --require-live-socket
+          python test_sample_gen_and_parity.py --require-live-socket
 
       - name: Build and verify portable release zip + release body
         run: |
@@ -60,6 +61,7 @@ jobs:
               "redcap_gui_server.py",
               "redcap_mcp_server.py",
               "redcap_migrate.py",
+              "redcap_sample_gen.py",
               "redcap_validate.py",
               "redcap_xlsx.py",
               "run_converter.bat",
@@ -69,6 +71,7 @@ jobs:
               "test_gui_and_parity.py",
               "test_migrate_and_validate.py",
               "test_redcap_flatten.py",
+              "test_sample_gen_and_parity.py",
               "test_xlsx_and_unpivot.py",
           ]
           zip_name = f"redcap-singleline-portable-kit-{tag}.zip"
@@ -90,6 +93,7 @@ jobs:
                   "test_migrate_and_validate.py",
                   "test_xlsx_and_unpivot.py",
                   "test_canonical_ordering.py",
+                  "test_sample_gen_and_parity.py",
               ):
                   args = [sys.executable, str(root / suite)]
                   if suite != "test_redcap_flatten.py":

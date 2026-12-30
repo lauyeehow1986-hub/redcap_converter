@@ -62,6 +62,7 @@ VALIDATION_CSV_COLUMNS = [
 
 _INT_RE = re.compile(r"^[+-]?\d+$")
 _NUM_RE = re.compile(r"^[+-]?(?:\d+\.?\d*|\.\d+)$")
+_NUM_COMMA_RE = re.compile(r"^[+-]?(?:\d+,?\d*|,\d+)$")
 _EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 
 
@@ -293,6 +294,9 @@ def validate_redcap_data(
     xml_rep_insts = {
         (r["unique_event_name"], r["form_name"]) for r in pm.get("repeating_instruments", [])
     } if pm else set()
+    xml_rep_inst_forms = {
+        r["form_name"] for r in pm.get("repeating_instruments", []) if r.get("form_name")
+    } if pm else set()
 
     # Precompute scalar allowed sets
     choice_allowed: dict[str, set[str]] = {}
@@ -432,7 +436,9 @@ def validate_redcap_data(
                     if vmax and _NUM_RE.match(vmax) and num > float(vmax):
                         record_issue("high", "out_of_range", col, col, frm, "max", f"Value '{val}' exceeds max {vmax}.", rec_id=rid, row_num=row_idx, sample_val=val)
             elif vt.startswith("number"):
-                if not _NUM_RE.match(val):
+                is_comma_dec = vt.endswith("_comma_decimal")
+                num_rx = _NUM_COMMA_RE if is_comma_dec else _NUM_RE
+                if not num_rx.match(val):
                     record_issue(
                         "critical",
                         "invalid_validation_type",
@@ -446,10 +452,12 @@ def validate_redcap_data(
                         sample_val=val,
                     )
                 else:
-                    num = float(val)
-                    if vmin and _NUM_RE.match(vmin) and num < float(vmin):
+                    num = float(val.replace(",", ".")) if is_comma_dec else float(val)
+                    vmin_n = vmin.replace(",", ".") if (is_comma_dec and vmin) else vmin
+                    vmax_n = vmax.replace(",", ".") if (is_comma_dec and vmax) else vmax
+                    if vmin_n and _NUM_RE.match(vmin_n) and num < float(vmin_n):
                         record_issue("high", "out_of_range", col, col, frm, "min", f"Value '{val}' is below min {vmin}.", rec_id=rid, row_num=row_idx, sample_val=val)
-                    if vmax and _NUM_RE.match(vmax) and num > float(vmax):
+                    if vmax_n and _NUM_RE.match(vmax_n) and num > float(vmax_n):
                         record_issue("high", "out_of_range", col, col, frm, "max", f"Value '{val}' exceeds max {vmax}.", rec_id=rid, row_num=row_idx, sample_val=val)
             elif vt == "email" and not _EMAIL_RE.match(val):
                 record_issue(
@@ -531,7 +539,11 @@ def validate_redcap_data(
                         )
             if rn:
                 if ri:
-                    is_ok_rep = (ev, ri) in xml_rep_insts or ("", ri) in xml_rep_insts
+                    is_ok_rep = (
+                        (ev, ri) in xml_rep_insts
+                        or ("", ri) in xml_rep_insts
+                        or (not ev and not pm.get("is_longitudinal") and ri in xml_rep_inst_forms)
+                    )
                     if not is_ok_rep:
                         record_issue(
                             "critical",

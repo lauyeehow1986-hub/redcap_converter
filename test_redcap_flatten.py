@@ -243,6 +243,7 @@ def test_converter_and_mcp() -> None:
             "validate_redcap_data",
             "diff_multisite_dictionaries",
             "unpivot_singleline_to_redcap",
+            "generate_sample_from_xml",
         }
         inspect_payload = json.loads(responses[2]["result"]["content"][0]["text"])
         assert inspect_payload["unique_records"] == 2

@@ -550,8 +550,9 @@
   <section class="card">
     <div class="card-header">
       <h2 class="step-title"><span class="step-num">1</span> Load REDCap Export (CSV / TSV)</h2>
-      <div style="display:flex;align-items:center;gap:8px;">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
         <button id="btn-load-sample" class="btn btn-sm" type="button">Try Sample CSV</button>
+        <button id="btn-toggle-xml-gen" class="btn btn-sm" type="button">Generate Sample from XML</button>
         <span id="loaded-filename" class="mono muted">No file loaded</span>
       </div>
     </div>
@@ -569,6 +570,51 @@
         <button id="btn-inspect-path" class="btn" type="button">Inspect Path</button>
       </div>
     </details>
+
+    <div id="xml-sample-gen-panel" class="hidden" style="margin-top:12px;padding:12px;border:1px solid var(--border);border-radius:10px;background:#f8fafc;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+        <strong style="font-size:13px;">Synthetic Sample Data Generator (Zero-PHI) &amp; Converter Diagnostics</strong>
+        <button id="btn-close-xml-gen" class="btn btn-sm" type="button">Hide</button>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+        <input id="xml-gen-file" type="file" accept=".xml,.csv,.tsv,.txt" class="hidden">
+        <button id="btn-xml-gen-upload" class="btn btn-sm" type="button">Upload Metadata XML / Dictionary</button>
+        <span id="xml-gen-status" class="mono muted" style="font-size:12px;">No XML / Dictionary loaded</span>
+      </div>
+      <div style="display:flex;align-items:flex-end;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+        <label style="font-size:12px;font-weight:600;">Records
+          <input id="xml-gen-records" type="number" class="input" min="1" max="500" value="5" style="display:block;width:82px;margin-top:3px;">
+        </label>
+        <label style="font-size:12px;font-weight:600;">Export Format
+          <select id="xml-gen-format" style="display:block;margin-top:3px;">
+            <option value="raw">Raw (variable names &amp; codes)</option>
+            <option value="labeled">Labeled (Field Labels &amp; duplicate &ldquo;Complete?&rdquo;)</option>
+          </select>
+        </label>
+        <label style="font-size:12px;font-weight:600;">Max Repeat
+          <input id="xml-gen-max-repeat" type="number" class="input" min="1" max="25" value="3" style="display:block;width:82px;margin-top:3px;">
+        </label>
+        <label style="font-size:12px;font-weight:600;">Seed
+          <input id="xml-gen-seed" type="number" class="input" value="42" style="display:block;width:82px;margin-top:3px;">
+        </label>
+      </div>
+      <div style="display:flex;align-items:center;gap:16px;flex-wrap:wrap;margin-bottom:10px;font-size:12px;">
+        <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+          <input id="xml-gen-stress" type="checkbox" checked>
+          <span>Inject stress edge cases (i10, blank cols, sparse record, multiline quotes)</span>
+        </label>
+        <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+          <input id="xml-gen-dag" type="checkbox">
+          <span>Include Data Access Group</span>
+        </label>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <button id="btn-xml-gen-load" class="btn btn-sm btn-primary" type="button" disabled>Generate &amp; Load into Converter</button>
+        <button id="btn-xml-gen-download" class="btn btn-sm" type="button" disabled>Download Sample CSV</button>
+        <button id="btn-xml-gen-diag" class="btn btn-sm" type="button" disabled>Run Converter Diagnostics</button>
+      </div>
+      <div id="xml-gen-diag-output" class="hidden" style="margin-top:10px;"></div>
+    </div>
 
     <div id="dataset-summary" class="hidden">
       <div class="summary-grid">
@@ -6323,6 +6369,7 @@
 
   const INT_RE = /^[+-]?\d+$/;
   const NUM_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)$/;
+  const NUM_COMMA_RE = /^[+-]?(?:\d+,?\d*|,\d+)$/;
   const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
   function cmpCodePoints(a, b) {
@@ -6586,10 +6633,14 @@
     const xmlEventsMap = Object.create(null);
     const xmlRepEvents = new Set();
     const xmlRepInsts = new Set();
+    const xmlRepInstForms = new Set();
     if (pm) {
       for (const e of pm.events || []) xmlEventsMap[e.unique_event_name] = e;
       for (const r of pm.repeating_events || []) xmlRepEvents.add(r.unique_event_name);
-      for (const r of pm.repeating_instruments || []) xmlRepInsts.add(r.unique_event_name + "\0" + r.form_name);
+      for (const r of pm.repeating_instruments || []) {
+        xmlRepInsts.add(r.unique_event_name + "\0" + r.form_name);
+        if (r.form_name) xmlRepInstForms.add(r.form_name);
+      }
     }
 
     const choiceAllowed = Object.create(null);
@@ -6688,16 +6739,20 @@
             }
           }
         } else if (vt.startsWith("number")) {
-          if (!NUM_RE.test(val)) {
+          const isCommaDec = vt.endsWith("_comma_decimal");
+          const numRx = isCommaDec ? NUM_COMMA_RE : NUM_RE;
+          if (!numRx.test(val)) {
             recordIssue("critical", "invalid_validation_type", col, col, frm, vt,
               "Value '" + val + "' fails numeric (" + vt + ") validation on '" + col + "'.",
               rid, rowNum, val);
           } else {
-            const num = parseFloat(val);
-            if (vmin && NUM_RE.test(vmin) && num < parseFloat(vmin)) {
+            const num = parseFloat(isCommaDec ? val.replace(",", ".") : val);
+            const vminN = (isCommaDec && vmin) ? vmin.replace(",", ".") : vmin;
+            const vmaxN = (isCommaDec && vmax) ? vmax.replace(",", ".") : vmax;
+            if (vminN && NUM_RE.test(vminN) && num < parseFloat(vminN)) {
               recordIssue("high", "out_of_range", col, col, frm, "min", "Value '" + val + "' is below min " + vmin + ".", rid, rowNum, val);
             }
-            if (vmax && NUM_RE.test(vmax) && num > parseFloat(vmax)) {
+            if (vmaxN && NUM_RE.test(vmaxN) && num > parseFloat(vmaxN)) {
               recordIssue("high", "out_of_range", col, col, frm, "max", "Value '" + val + "' exceeds max " + vmax + ".", rid, rowNum, val);
             }
           }
@@ -6747,7 +6802,10 @@
         }
         if (rn) {
           if (ri) {
-            const isOkRep = xmlRepInsts.has(ev + "\0" + ri) || xmlRepInsts.has("\0" + ri);
+            const isOkRep =
+              xmlRepInsts.has(ev + "\0" + ri) ||
+              xmlRepInsts.has("\0" + ri) ||
+              (!ev && !pm.is_longitudinal && xmlRepInstForms.has(ri));
             if (!isOkRep) {
               recordIssue("critical", "invalid_repeat_config", instNameCol || "redcap_repeat_instrument", "", ri, ev + "->" + ri,
                 "Repeating instrument '" + ri + "' (instance " + rn + ") is not configured as repeating for event '" + (ev || "(classic)") + "' in target XML.",
@@ -7358,6 +7416,754 @@
   };
 })(typeof globalThis !== "undefined" ? globalThis : window);
 // REDCAP_XLSX_ENGINE_END
+</script>
+
+<script>
+// REDCAP_SAMPLE_GEN_START
+(function (root) {
+  "use strict";
+
+  const CHOICE_SUFFIX_RE = /\s*\(choice=[^)]*\)\s*$/i;
+  const TAG_RE = /<[^>]+>/g;
+  const WS_RE = /\s+/g;
+  const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})/;
+  const NUM_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)$/;
+  const NUM_DP_RE = /^number(?:_(\d+)dp)?(_comma_decimal)?$/;
+  const COMPLETE_LABEL = { "0": "Incomplete", "1": "Unverified", "2": "Complete" };
+
+  class Mulberry32 {
+    constructor(seed) {
+      this.state = (Number(seed) | 0) >>> 0;
+    }
+    nextU32() {
+      this.state = (this.state + 0x6D2B79F5) >>> 0;
+      let t = this.state;
+      t = Math.imul(t ^ (t >>> 15), t | 1) >>> 0;
+      t = (t ^ (t + (Math.imul(t ^ (t >>> 7), t | 61) >>> 0)) >>> 0) >>> 0;
+      return (t ^ (t >>> 14)) >>> 0;
+    }
+    nextFloat() {
+      return this.nextU32() / 4294967296.0;
+    }
+    randInt(lo, hi) {
+      if (hi <= lo) return lo;
+      return lo + Math.floor(this.nextFloat() * (hi - lo + 1));
+    }
+  }
+
+  function cleanLabel(text, fallback) {
+    const s = String(text || "").replace(TAG_RE, " ").replace(WS_RE, " ").trim();
+    return s || (fallback || "");
+  }
+
+  function stripChoiceSuffix(text) {
+    return String(text || "").replace(CHOICE_SUFFIX_RE, "").trim();
+  }
+
+  function slugStr(text) {
+    const s = String(text || "").trim().replace(/[^A-Za-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+    return s || "x";
+  }
+
+  function parseNumBound(raw) {
+    const s = String(raw || "").trim();
+    if (!s || !NUM_RE.test(s)) return null;
+    const n = Number(s);
+    return Number.isFinite(n) ? n : null;
+  }
+
+  function parseDateBound(raw) {
+    const s = String(raw || "").trim();
+    const m = s.match(ISO_DATE_RE);
+    if (!m) return null;
+    const y = parseInt(m[1], 10);
+    const mo = parseInt(m[2], 10);
+    const d = parseInt(m[3], 10);
+    const dt = new Date(Date.UTC(y, mo - 1, d));
+    if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return null;
+    return dt;
+  }
+
+  function formatDate(dt, vtype) {
+    const vl = String(vtype || "").toLowerCase();
+    const yyyy = String(dt.getUTCFullYear()).padStart(4, "0");
+    const mm = String(dt.getUTCMonth() + 1).padStart(2, "0");
+    const dd = String(dt.getUTCDate()).padStart(2, "0");
+    let dateS;
+    if (vl.includes("mdy")) dateS = mm + "-" + dd + "-" + yyyy;
+    else if (vl.includes("dmy")) dateS = dd + "-" + mm + "-" + yyyy;
+    else dateS = yyyy + "-" + mm + "-" + dd;
+    if (vl.startsWith("datetime_seconds")) return dateS + " 09:30:15";
+    if (vl.startsWith("datetime")) return dateS + " 09:30";
+    return dateS;
+  }
+
+  function roundHalfToEven(val, dp) {
+    const factor = Math.pow(10, dp);
+    const scaled = val * factor;
+    const floorV = Math.floor(scaled);
+    const diff = scaled - floorV;
+    const eps = 1e-12;
+    let rounded;
+    if (Math.abs(diff - 0.5) <= eps) {
+      rounded = (floorV % 2 === 0) ? floorV : floorV + 1;
+    } else {
+      rounded = Math.round(scaled);
+    }
+    return rounded / factor;
+  }
+
+  function formatNumber(val, dp, commaDecimal) {
+    const s = val.toFixed(dp);
+    return commaDecimal ? s.replace(".", ",") : s;
+  }
+
+  function makeRecordId(recIdx, recField) {
+    const vt = String((recField && recField.text_validation_type_or_show_slider_number) || "").trim().toLowerCase();
+    if (vt === "integer" || vt === "int" || vt === "float" || NUM_DP_RE.test(vt)) return String(recIdx);
+    if (vt === "email") return "rec" + recIdx + "@example.test";
+    return "REC-" + String(recIdx).padStart(3, "0");
+  }
+
+  function genFieldValue(field, recIdx, rid, instNum, exportFormat, includeStressCases, rng) {
+    const ftype = String(field.field_type || "text").trim().toLowerCase();
+    const vname = String(field.variable_field_name || "").trim();
+    let vtype = String(field.text_validation_type_or_show_slider_number || "").trim().toLowerCase();
+    if (vtype === "int") vtype = "integer";
+    else if (vtype === "float") vtype = "number";
+    const isPhi = String(field.identifier || "").trim().toLowerCase() === "y";
+    const choices = field.choices || [];
+
+    if (ftype === "radio" || ftype === "dropdown" || ftype === "select") {
+      if (choices.length === 0) return exportFormat === "raw" ? "1" : "Option 1";
+      const pick = choices[rng.randInt(0, choices.length - 1)];
+      if (exportFormat === "labeled") return String(pick.label || pick.code || "");
+      return String(pick.code || "");
+    }
+    if (ftype === "yesno") {
+      const bit = rng.randInt(0, 1);
+      return exportFormat === "labeled" ? (bit === 1 ? "Yes" : "No") : String(bit);
+    }
+    if (ftype === "truefalse") {
+      const bit = rng.randInt(0, 1);
+      return exportFormat === "labeled" ? (bit === 1 ? "True" : "False") : String(bit);
+    }
+    if (ftype === "slider") {
+      const lo = parseNumBound(field.text_validation_min);
+      const hi = parseNumBound(field.text_validation_max);
+      const loI = lo !== null ? Math.trunc(lo) : 0;
+      let hiI = hi !== null ? Math.trunc(hi) : 100;
+      if (hiI < loI) hiI = loI + 100;
+      return String(rng.randInt(loI, hiI));
+    }
+    if (ftype === "calc") return String(rng.randInt(10, 99));
+    if (ftype === "sql") return "1";
+    if (ftype === "notes") {
+      if (includeStressCases && instNum === 1 && recIdx === 1) {
+        return 'Note for ' + rid + ', "check"\nLine 2';
+      }
+      return "Sample note " + recIdx;
+    }
+    if (ftype === "file" || ftype === "signature") return "";
+
+    if (vtype === "integer") {
+      const lo = parseNumBound(field.text_validation_min);
+      const hi = parseNumBound(field.text_validation_max);
+      const loI = lo !== null ? Math.trunc(lo) : 1;
+      let hiI = hi !== null ? Math.trunc(hi) : Math.max(loI + 10, 100);
+      if (hiI < loI) hiI = loI;
+      return String(rng.randInt(loI, hiI));
+    }
+
+    const mNum = vtype.match(NUM_DP_RE);
+    if (mNum) {
+      const dp = mNum[1] ? parseInt(mNum[1], 10) : 1;
+      const commaDec = Boolean(mNum[2]);
+      const lo = parseNumBound(field.text_validation_min);
+      const hi = parseNumBound(field.text_validation_max);
+      const loF = lo !== null ? lo : 1.0;
+      let hiF = hi !== null ? hi : Math.max(loF + 10.0, 100.0);
+      if (hiF < loF) hiF = loF;
+      const rawV = loF + rng.nextFloat() * (hiF - loF);
+      let valR = roundHalfToEven(rawV, dp);
+      if (valR < loF) valR = loF;
+      if (valR > hiF) valR = hiF;
+      return formatNumber(valR, dp, commaDec);
+    }
+
+    if (vtype.startsWith("date")) {
+      const dLo = parseDateBound(field.text_validation_min) || new Date(Date.UTC(2025, 0, 15));
+      let dHi = parseDateBound(field.text_validation_max) || new Date(Date.UTC(2025, 11, 20));
+      if (dHi < dLo) dHi = dLo;
+      const span = Math.round((dHi.getTime() - dLo.getTime()) / 86400000);
+      const addDays = rng.randInt(0, Math.min(span, 3650));
+      const pickD = new Date(dLo.getTime() + addDays * 86400000);
+      return formatDate(pickD, vtype);
+    }
+
+    if (vtype === "time") {
+      return String(rng.randInt(8, 17)).padStart(2, "0") + ":" + String(rng.randInt(0, 59)).padStart(2, "0");
+    }
+    if (vtype === "time_mm_ss") {
+      return String(rng.randInt(0, 59)).padStart(2, "0") + ":" + String(rng.randInt(0, 59)).padStart(2, "0");
+    }
+    if (vtype === "time_hh_mm_ss") {
+      return (
+        String(rng.randInt(8, 17)).padStart(2, "0") + ":" +
+        String(rng.randInt(0, 59)).padStart(2, "0") + ":" +
+        String(rng.randInt(0, 59)).padStart(2, "0")
+      );
+    }
+    if (vtype === "email") return "sample" + recIdx + "@example.test";
+    if (vtype.startsWith("phone")) return "(555) 010-" + String(recIdx).padStart(4, "0");
+    if (vtype.startsWith("zipcode")) return String(10000 + (recIdx % 89999)).padStart(5, "0");
+    if (vtype === "alpha_only") return "SampleAlpha";
+
+    if (isPhi) return "[SYNTHETIC_ID_" + recIdx + "]";
+    return "Sample " + vname + " " + recIdx;
+  }
+
+  function serializeCsvText(headers, rows) {
+    function esc(val) {
+      const s = val === null || val === undefined ? "" : String(val);
+      if (s.includes(",") || s.includes('"') || s.includes("\n") || s.includes("\r")) {
+        return '"' + s.replace(/"/g, '""') + '"';
+      }
+      return s;
+    }
+    const lines = [headers.map(esc).join(",")];
+    for (const r of rows) {
+      lines.push(r.map(esc).join(","));
+    }
+    return lines.join("\n") + "\n";
+  }
+
+  function generateSampleCsv(schema, opts) {
+    const o = opts || {};
+    const nRecs = Math.max(1, Math.min(500, Math.trunc(Number(o.num_records !== undefined ? o.num_records : 5))));
+    const maxRep = Math.max(1, Math.min(25, Math.trunc(Number(o.max_repeat !== undefined ? o.max_repeat : 3))));
+    const fmt = String(o.export_format || "raw").trim().toLowerCase();
+    if (fmt !== "raw" && fmt !== "labeled") {
+      throw new Error("Invalid export_format '" + o.export_format + "'. Choose 'raw' or 'labeled'.");
+    }
+    const includeStressCases = o.include_stress_cases !== undefined ? Boolean(o.include_stress_cases) : true;
+    const seed = o.seed !== undefined ? Number(o.seed) : 42;
+    const includeDag = Boolean(o.include_dag);
+
+    const rng = new Mulberry32(seed);
+    const warnings = [];
+    const fieldsAll = schema && schema.fields ? schema.fields : [];
+    if (fieldsAll.length === 0) throw new Error("Schema contains no fields.");
+
+    const recIdField = String(schema.record_id_field || fieldsAll[0].variable_field_name).trim();
+    const recFieldObj = fieldsAll.find((f) => f.variable_field_name === recIdField) || fieldsAll[0];
+
+    let forms = [];
+    const seenForms = new Set();
+    for (const frm of schema.forms || []) {
+      const fn = String(frm || "").trim();
+      if (fn && !seenForms.has(fn)) {
+        seenForms.add(fn);
+        forms.push(fn);
+      }
+    }
+    for (const f of fieldsAll) {
+      const fn = String(f.form_name || "").trim();
+      if (fn && !seenForms.has(fn)) {
+        seenForms.add(fn);
+        forms.push(fn);
+      }
+    }
+    if (forms.length === 0) {
+      forms = ["form_1"];
+      seenForms.add("form_1");
+    }
+
+    const pm = schema.project_metadata || {};
+    const rawFormLabels = pm.form_labels || Object.create(null);
+    const formLabels = Object.create(null);
+    for (const fn of forms) formLabels[fn] = String(rawFormLabels[fn] || fn).trim();
+
+    const eventsMeta = pm.events || [];
+    let isLongitudinal = Boolean(pm.is_longitudinal) || eventsMeta.length > 1;
+    let events;
+    if (isLongitudinal && eventsMeta.length > 0) {
+      events = eventsMeta
+        .map((e) => ({
+          unique_event_name: String(e.unique_event_name || "").trim(),
+          event_name: String(e.event_name || e.unique_event_name || "").trim(),
+        }))
+        .filter((e) => e.unique_event_name);
+    } else {
+      events = [{ unique_event_name: "", event_name: "" }];
+      isLongitudinal = false;
+    }
+
+    const evFormMapRaw = pm.event_form_mappings || Object.create(null);
+    const eventForms = Object.create(null);
+    for (const ev of events) {
+      const uev = ev.unique_event_name;
+      const mapped = uev ? (evFormMapRaw[uev] || []).filter((fn) => seenForms.has(fn)) : forms.slice();
+      eventForms[uev] = mapped.length > 0 ? mapped : forms.slice();
+    }
+
+    const repeatingEvents = new Set();
+    for (const r of pm.repeating_events || []) {
+      const u = String(r.unique_event_name || "").trim();
+      if (u) repeatingEvents.add(u);
+    }
+    const repeatingInstMap = Object.create(null);
+    for (const r of pm.repeating_instruments || []) {
+      const rUev = isLongitudinal ? String(r.unique_event_name || "").trim() : "";
+      const rFrm = String(r.form_name || "").trim();
+      if (rFrm && seenForms.has(rFrm)) {
+        if (!repeatingInstMap[rUev]) repeatingInstMap[rUev] = new Set();
+        repeatingInstMap[rUev].add(rFrm);
+      }
+    }
+    const hasRepeating = repeatingEvents.size > 0 || Object.values(repeatingInstMap).some((s) => s.size > 0);
+
+    const surveysRaw = pm.surveys || Object.create(null);
+    const surveyForms = new Set();
+    for (const [k, v] of Object.entries(surveysRaw)) {
+      const sk = String(k).trim();
+      if (sk && seenForms.has(sk) && (!v || typeof v !== "object" || v.survey_enabled !== false)) {
+        surveyForms.add(sk);
+      }
+    }
+
+    const formFields = Object.create(null);
+    for (const fn of forms) formFields[fn] = [];
+    for (const f of fieldsAll) {
+      const vn = String(f.variable_field_name || "").trim();
+      const fn = String(f.form_name || "").trim() || forms[0];
+      const ft = String(f.field_type || "text").trim().toLowerCase();
+      if (!vn || vn === recIdField || ft === "descriptive") continue;
+      if (vn === fn + "_complete") continue;
+      if (!formFields[fn]) formFields[fn] = [];
+      formFields[fn].push(f);
+    }
+
+    const blankVars = new Set();
+    if (includeStressCases) {
+      for (const fn of forms) {
+        const flds = formFields[fn] || [];
+        if (flds.length >= 3) {
+          for (const cand of flds) {
+            const cFt = String(cand.field_type || "text").trim().toLowerCase();
+            const cReq = String(cand.required_field || "").trim().toLowerCase() === "y";
+            const cBl = String(cand.branching_logic || "").trim();
+            if (!cReq && !cBl && cFt !== "checkbox" && cFt !== "file" && cFt !== "signature" && cFt !== "calc" && cFt !== "sql") {
+              blankVars.add(cand.variable_field_name);
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    const colSpecs = [];
+    const recHdr = fmt === "labeled" ? cleanLabel(recFieldObj.field_label, "Record ID") : recIdField;
+    colSpecs.push({ header: recHdr, kind: "record_id" });
+    if (isLongitudinal) colSpecs.push({ header: fmt === "labeled" ? "Event Name" : "redcap_event_name", kind: "event" });
+    if (hasRepeating) {
+      colSpecs.push({ header: fmt === "labeled" ? "Repeat Instrument" : "redcap_repeat_instrument", kind: "rep_inst" });
+      colSpecs.push({ header: fmt === "labeled" ? "Repeat Instance" : "redcap_repeat_instance", kind: "rep_num" });
+    }
+    if (includeDag) colSpecs.push({ header: fmt === "labeled" ? "Data Access Group" : "redcap_data_access_group", kind: "dag" });
+    if (surveyForms.size > 0) colSpecs.push({ header: fmt === "labeled" ? "Survey Identifier" : "redcap_survey_identifier", kind: "survey_id" });
+
+    const blankColumns = [];
+    for (const fn of forms) {
+      if (surveyForms.has(fn)) {
+        colSpecs.push({ header: fmt === "labeled" ? "Survey Timestamp" : fn + "_timestamp", kind: "timestamp", form: fn });
+      }
+      for (const f of formFields[fn] || []) {
+        const vn = f.variable_field_name;
+        const ft = String(f.field_type || "text").trim().toLowerCase();
+        const flbl = stripChoiceSuffix(cleanLabel(f.field_label, vn));
+        if (ft === "checkbox") {
+          let chList = f.choices || [];
+          if (chList.length === 0) chList = [{ code: "1", label: "Option 1" }];
+          for (const c of chList) {
+            const code = String(c.code || "").trim();
+            const clbl = cleanLabel(c.label, code);
+            const hdr = fmt === "labeled" ? (flbl + " (choice=" + clbl + ")") : (vn + "___" + code);
+            colSpecs.push({ header: hdr, kind: "checkbox", form: fn, field: f, code });
+          }
+        } else {
+          const hdr = fmt === "labeled" ? flbl : vn;
+          const isBlank = blankVars.has(vn);
+          if (isBlank) blankColumns.push(hdr);
+          colSpecs.push({ header: hdr, kind: "field", form: fn, field: f, is_blank: isBlank });
+        }
+      }
+      colSpecs.push({ header: fmt === "labeled" ? "Complete?" : fn + "_complete", kind: "complete", form: fn });
+    }
+
+    const headers = colSpecs.map((c) => c.header);
+    const nCols = headers.length;
+
+    let stressI10Target = null;
+    if (includeStressCases && nRecs >= 2 && maxRep >= 3) {
+      for (const ev of events) {
+        const uev = ev.unique_event_name;
+        if (repeatingEvents.has(uev)) {
+          stressI10Target = [uev, ""];
+          break;
+        }
+        const riSet = repeatingInstMap[uev] || new Set();
+        for (const fn of eventForms[uev] || []) {
+          if (riSet.has(fn)) {
+            stressI10Target = [uev, fn];
+            break;
+          }
+        }
+        if (stressI10Target !== null) break;
+      }
+    }
+
+    const stressCasesApplied = [];
+    if (includeStressCases) {
+      if (blankColumns.length > 0) stressCasesApplied.push("blank_columns:" + blankColumns.length);
+      if (stressI10Target !== null) stressCasesApplied.push("natural_sort_i1_i2_i10");
+      if (nRecs >= 3) stressCasesApplied.push("sparse_record_2");
+      if (fieldsAll.some((f) => String(f.field_type || "").toLowerCase() === "notes")) {
+        stressCasesApplied.push("multiline_quoted_notes");
+      }
+      stressCasesApplied.push("varied_complete_status");
+    }
+
+    const dagNames = ["site_a", "site_b"];
+    const rows = [];
+    let usedI10 = false;
+
+    function fillFormCells(rowArr, activeForms, recIdx, rid, instNum, rowSeq) {
+      for (let ci = 0; ci < colSpecs.length; ci += 1) {
+        const spec = colSpecs[ci];
+        const kind = spec.kind;
+        const fn = spec.form || "";
+        if ((kind !== "timestamp" && kind !== "field" && kind !== "checkbox" && kind !== "complete") || !activeForms.has(fn)) continue;
+        if (kind === "timestamp") {
+          rowArr[ci] = "2025-05-" + String(((recIdx + instNum) % 27) + 1).padStart(2, "0") + " 10:" + String((rowSeq * 7) % 60).padStart(2, "0") + ":00";
+        } else if (kind === "complete") {
+          const code = String((recIdx + instNum + rowSeq) % 3);
+          rowArr[ci] = fmt === "labeled" ? COMPLETE_LABEL[code] : code;
+        } else if (kind === "checkbox") {
+          const bit = rng.randInt(0, 2) === 0 ? 1 : 0;
+          rowArr[ci] = fmt === "labeled" ? (bit === 1 ? "Checked" : "Unchecked") : String(bit);
+        } else if (kind === "field") {
+          rowArr[ci] = spec.is_blank ? "" : genFieldValue(spec.field, recIdx, rid, instNum, fmt, includeStressCases, rng);
+        }
+      }
+    }
+
+    let rowSeq = 0;
+    for (let recIdx = 1; recIdx <= nRecs; recIdx += 1) {
+      const rid = makeRecordId(recIdx, recFieldObj);
+      const dagVal = includeDag ? dagNames[(recIdx - 1) % dagNames.length] : "";
+      const isSparseRec = includeStressCases && nRecs >= 3 && recIdx === 2;
+
+      for (let evIdx = 0; evIdx < events.length; evIdx += 1) {
+        const ev = events[evIdx];
+        const uev = ev.unique_event_name;
+        const evOut = fmt === "labeled" ? ev.event_name : uev;
+        const assigned = eventForms[uev] || [];
+        if (assigned.length === 0) continue;
+        if (isSparseRec && evIdx > 0) continue;
+
+        if (repeatingEvents.has(uev)) {
+          let instList;
+          if (stressI10Target && stressI10Target[0] === uev && stressI10Target[1] === "" && recIdx === nRecs) {
+            instList = [1, 2, 10];
+            usedI10 = true;
+          } else if (isSparseRec) {
+            instList = [1];
+          } else {
+            const cap = Math.min(maxRep, recIdx % 2 === 0 ? 2 : maxRep);
+            instList = [];
+            for (let x = 1; x <= cap; x += 1) instList.push(x);
+          }
+          const activeSet = new Set(assigned);
+          for (const instNum of instList) {
+            rowSeq += 1;
+            const rowArr = new Array(nCols).fill("");
+            for (let ci = 0; ci < colSpecs.length; ci += 1) {
+              const k = colSpecs[ci].kind;
+              if (k === "record_id") rowArr[ci] = rid;
+              else if (k === "event") rowArr[ci] = evOut;
+              else if (k === "rep_num") rowArr[ci] = String(instNum);
+              else if (k === "dag") rowArr[ci] = dagVal;
+            }
+            fillFormCells(rowArr, activeSet, recIdx, rid, instNum, rowSeq);
+            rows.push(rowArr);
+          }
+          continue;
+        }
+
+        const riSet = repeatingInstMap[uev] || new Set();
+        const staticForms = assigned.filter((fn) => !riSet.has(fn));
+        const repForms = assigned.filter((fn) => riSet.has(fn));
+
+        if (staticForms.length > 0 || repForms.length === 0) {
+          rowSeq += 1;
+          const rowArr = new Array(nCols).fill("");
+          for (let ci = 0; ci < colSpecs.length; ci += 1) {
+            const k = colSpecs[ci].kind;
+            if (k === "record_id") rowArr[ci] = rid;
+            else if (k === "event") rowArr[ci] = evOut;
+            else if (k === "dag") rowArr[ci] = dagVal;
+          }
+          fillFormCells(rowArr, new Set(staticForms), recIdx, rid, 1, rowSeq);
+          rows.push(rowArr);
+        }
+
+        for (let rIdxF = 0; rIdxF < repForms.length; rIdxF += 1) {
+          if (isSparseRec && rIdxF > 0) continue;
+          const rFrm = repForms[rIdxF];
+          let instList;
+          if (stressI10Target && stressI10Target[0] === uev && stressI10Target[1] === rFrm && recIdx === nRecs) {
+            instList = [1, 2, 10];
+            usedI10 = true;
+          } else if (isSparseRec) {
+            instList = [1];
+          } else {
+            const cap = Math.min(maxRep, recIdx % 2 === 0 ? 2 : maxRep);
+            instList = [];
+            for (let x = 1; x <= cap; x += 1) instList.push(x);
+          }
+          const riOut = fmt === "labeled" ? (formLabels[rFrm] || rFrm) : rFrm;
+          for (const instNum of instList) {
+            rowSeq += 1;
+            const rowArr = new Array(nCols).fill("");
+            for (let ci = 0; ci < colSpecs.length; ci += 1) {
+              const k = colSpecs[ci].kind;
+              if (k === "record_id") rowArr[ci] = rid;
+              else if (k === "event") rowArr[ci] = evOut;
+              else if (k === "rep_inst") rowArr[ci] = riOut;
+              else if (k === "rep_num") rowArr[ci] = String(instNum);
+              else if (k === "dag") rowArr[ci] = dagVal;
+            }
+            fillFormCells(rowArr, new Set([rFrm]), recIdx, rid, instNum, rowSeq);
+            rows.push(rowArr);
+          }
+        }
+      }
+    }
+
+    const csvText = serializeCsvText(headers, rows);
+    const studyRaw = String(pm.study_name || schema.label || "redcap_sample");
+    const studySlug = slugStr(studyRaw).toLowerCase().slice(0, 40);
+    const allRepInsts = new Set();
+    for (const s of Object.values(repeatingInstMap)) {
+      for (const fn of s) allRepInsts.add(fn);
+    }
+
+    return {
+      csv_text: csvText,
+      output_file: null,
+      filename_suggestion: studySlug + "_synthetic_" + fmt + ".csv",
+      export_format: fmt,
+      num_records: nRecs,
+      total_rows: rows.length,
+      total_columns: nCols,
+      forms,
+      events: events.map((e) => e.unique_event_name).filter(Boolean),
+      repeating_instruments: Array.from(allRepInsts).sort(),
+      repeating_events: Array.from(repeatingEvents).sort(),
+      blank_columns: blankColumns,
+      has_i10_stress: usedI10,
+      stress_cases_applied: stressCasesApplied,
+      seed: Math.trunc(seed),
+      warnings,
+    };
+  }
+
+  function runConverterDiagnostics(schema, opts) {
+    const sample = generateSampleCsv(schema, opts);
+    const fn = sample.filename_suggestion;
+    const ins = root.RedcapEngine.inspectRedcapText(sample.csv_text, { filename: fn, dictionary_schema: schema });
+    const resField = root.RedcapEngine.convertRedcapText(sample.csv_text, {
+      filename: fn, default_mode: "wide", column_order: "field", dictionary_schema: schema, return_all_rows: true,
+    });
+    const resEvent = root.RedcapEngine.convertRedcapText(sample.csv_text, {
+      filename: fn, default_mode: "wide", column_order: "event", dictionary_schema: schema, return_all_rows: true,
+    });
+    const prevField = root.RedcapEngine.convertRedcapText(sample.csv_text, {
+      filename: fn, default_mode: "wide", column_order: "field", dictionary_schema: schema, preview_limit: 1,
+    });
+    const prevEvent = root.RedcapEngine.convertRedcapText(sample.csv_text, {
+      filename: fn, default_mode: "wide", column_order: "event", dictionary_schema: schema, preview_limit: 1,
+    });
+
+    const checks = [];
+    const okRows =
+      resField.output_rows === resField.unique_records_total &&
+      resField.output_rows === sample.num_records &&
+      resEvent.output_rows === resEvent.unique_records_total &&
+      resEvent.output_rows === sample.num_records;
+    checks.push({
+      id: "row_count_parity",
+      label: "Row count parity (output == unique records)",
+      status: okRows ? "pass" : "fail",
+      detail: "field=" + resField.output_rows + "/" + sample.num_records + ", event=" + resEvent.output_rows + "/" + sample.num_records,
+    });
+
+    const fCols = resField.output_columns;
+    const eCols = resEvent.output_columns;
+    const okUniq = fCols.length === new Set(fCols).size && eCols.length === new Set(eCols).size;
+    checks.push({
+      id: "unique_output_columns",
+      label: "Unique output column headers",
+      status: okUniq ? "pass" : "fail",
+      detail: "field=" + fCols.length + " cols (unique " + new Set(fCols).size + "), event=" + eCols.length + " cols (unique " + new Set(eCols).size + ")",
+    });
+
+    const okPrev =
+      JSON.stringify(prevField.output_columns) === JSON.stringify(fCols) &&
+      JSON.stringify(prevEvent.output_columns) === JSON.stringify(eCols);
+    checks.push({
+      id: "preview_header_parity",
+      label: "Preview (limit=1) matches full export headers",
+      status: okPrev ? "pass" : "fail",
+      detail: okPrev ? "Exact header match in field & event modes" : "Header mismatch detected",
+    });
+
+    if (sample.blank_columns.length > 0) {
+      const badBlank = [];
+      const finalForm = sample.forms.length > 0 ? sample.forms[sample.forms.length - 1] : "";
+      const dlook = root.RedcapEngine.buildDictLookup(schema);
+      for (const bc of sample.blank_columns) {
+        const bfrm = dlook.field_to_form[bc] || dlook.label_to_form[cleanLabel(bc).toLowerCase()] || "";
+        if (eCols.includes(bc) && bfrm && finalForm && bfrm !== finalForm) {
+          if (eCols.indexOf(bc) === eCols.length - 1) badBlank.push(bc);
+        }
+      }
+      checks.push({
+        id: "blank_column_anchoring",
+        label: "Totally blank columns stay anchored",
+        status: badBlank.length === 0 ? "pass" : "fail",
+        detail: badBlank.length === 0 ? (sample.blank_columns.length + " blank col(s) anchored") : ("Displaced to end: " + badBlank.join(", ")),
+      });
+    } else {
+      checks.push({
+        id: "blank_column_anchoring",
+        label: "Totally blank columns stay anchored",
+        status: "pass",
+        detail: "No eligible blank columns in schema",
+      });
+    }
+
+    if (sample.has_i10_stress) {
+      const badSort = [];
+      const i10Cols = fCols.filter((c) => c.endsWith("_i10"));
+      for (const c10 of i10Cols) {
+        const prefix = c10.slice(0, -4);
+        const idx1 = fCols.indexOf(prefix + "_i1");
+        const idx2 = fCols.indexOf(prefix + "_i2");
+        const idx10 = fCols.indexOf(c10);
+        if (idx1 !== -1 && idx2 !== -1 && !(idx1 < idx2 && idx2 < idx10)) badSort.push(prefix);
+      }
+      checks.push({
+        id: "repeat_natural_sort",
+        label: "Natural numeric sort (i1, i2, i10)",
+        status: badSort.length === 0 ? "pass" : "fail",
+        detail: i10Cols.length > 0 && badSort.length === 0 ? ("Verified " + i10Cols.length + " i10 column(s)") : (badSort.length > 0 ? ("Misordered: " + badSort.slice(0, 3).join(", ")) : "No i10 columns emitted"),
+      });
+    } else {
+      checks.push({
+        id: "repeat_natural_sort",
+        label: "Natural numeric sort (i1, i2, i10)",
+        status: "pass",
+        detail: "No repeating i10 stress case triggered",
+      });
+    }
+
+    let okComp, detailComp;
+    if (sample.export_format === "labeled") {
+      const compCols = eCols.filter((c) => c.startsWith("Complete?"));
+      okComp = compCols.length >= sample.forms.length;
+      detailComp = compCols.length + " disambiguated Complete? output column(s) for " + sample.forms.length + " form(s)";
+    } else {
+      const compBases = sample.forms.map((frm) => frm + "_complete");
+      const present = compBases.filter((cb) => eCols.some((c) => c === cb || c.startsWith(cb + "__"))).length;
+      okComp = present === compBases.length;
+      detailComp = present + "/" + compBases.length + " form _complete flag(s) preserved";
+    }
+    checks.push({
+      id: "complete_flag_integrity",
+      label: "Form status (Complete?) flag integrity",
+      status: okComp ? "pass" : "fail",
+      detail: detailComp,
+    });
+
+    try {
+      const wideCsv = root.RedcapEngine.serializeDelimited(fCols, resField.all_rows, ",", false);
+      const unp = root.RedcapEngine.unpivotSinglelineText(wideCsv, { filename: "sample_wide.csv" });
+      const okUnp = unp.output_rows >= sample.num_records;
+      checks.push({
+        id: "unpivot_roundtrip",
+        label: "Round-trip Flatten -> Unpivot",
+        status: okUnp ? "pass" : "fail",
+        detail: "Reconstructed " + unp.output_rows + " long row(s) x " + unp.output_columns.length + " col(s)",
+      });
+    } catch (err) {
+      checks.push({
+        id: "unpivot_roundtrip",
+        label: "Round-trip Flatten -> Unpivot",
+        status: "fail",
+        detail: String(err && err.message ? err.message : err),
+      });
+    }
+
+    if (sample.export_format === "raw" && root.RedcapValidate) {
+      const valRes = root.RedcapValidate.validateRedcapData(sample.csv_text, schema, { filename: fn });
+      const vs = valRes.summary || {};
+      const vCrit = vs.critical || 0;
+      const vHigh = vs.high || 0;
+      checks.push({
+        id: "validator_preflight",
+        label: "Validator pre-flight against uploaded XML/Dict",
+        status: vCrit === 0 && vHigh === 0 ? "pass" : "warn",
+        detail: "critical=" + vCrit + ", high=" + vHigh + ", medium=" + (vs.medium || 0) + ", low=" + (vs.low || 0),
+      });
+    } else {
+      checks.push({
+        id: "validator_preflight",
+        label: "Validator pre-flight against uploaded XML/Dict",
+        status: "pass",
+        detail: "Skipped for labeled export (validator targets raw codes)",
+      });
+    }
+
+    const summary = {
+      pass: checks.filter((c) => c.status === "pass").length,
+      warn: checks.filter((c) => c.status === "warn").length,
+      fail: checks.filter((c) => c.status === "fail").length,
+      total: checks.length,
+    };
+    const sampleMeta = Object.assign({}, sample);
+    delete sampleMeta.csv_text;
+    return {
+      sample: sampleMeta,
+      inspect_summary: {
+        total_rows: ins.total_rows,
+        unique_records: ins.unique_records,
+        field_count: ins.field_count,
+        ordering_source: ins.ordering_source,
+        disambiguated_count: (ins.disambiguated_headers || []).length,
+      },
+      checks,
+      summary,
+    };
+  }
+
+  root.RedcapSampleGen = {
+    generateSampleCsv,
+    runConverterDiagnostics,
+  };
+})(typeof globalThis !== "undefined" ? globalThis : window);
+// REDCAP_SAMPLE_GEN_END
 </script>
 
 <script id="redcap-server-boot">
@@ -8586,6 +9392,195 @@ window.__REDCAP_SERVER__ = null;
     ].join("\r\n") + "\r\n";
     const sampleFile = new File([sampleCsv], "sample_redcap_export.csv", { type: "text/csv" });
     handleFileObject(sampleFile);
+  });
+
+  // Step 1: Upload Metadata XML / Dictionary -> Synthetic Sample Data & Converter Diagnostics
+  const xmlGenState = {
+    schema: null,
+    filename: null,
+    dictFileKey: null,
+  };
+
+  function xmlGenOpts() {
+    return {
+      num_records: Math.max(1, Math.min(500, parseInt(el("xml-gen-records").value, 10) || 5)),
+      export_format: el("xml-gen-format").value || "raw",
+      max_repeat: Math.max(1, Math.min(25, parseInt(el("xml-gen-max-repeat").value, 10) || 3)),
+      seed: parseInt(el("xml-gen-seed").value, 10) || 42,
+      include_stress_cases: el("xml-gen-stress").checked,
+      include_dag: el("xml-gen-dag").checked,
+    };
+  }
+
+  function updateXmlGenButtons() {
+    const ready = Boolean(xmlGenState.schema || xmlGenState.dictFileKey);
+    el("btn-xml-gen-load").disabled = !ready;
+    el("btn-xml-gen-download").disabled = !ready;
+    el("btn-xml-gen-diag").disabled = !ready;
+  }
+
+  function renderXmlGenDiagnostics(diag) {
+    const out = el("xml-gen-diag-output");
+    out.classList.remove("hidden");
+    const s = diag.summary || {};
+    const sm = diag.sample || {};
+    let html = '<div style="font-size:12px;margin-bottom:6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">';
+    html += '<strong>Diagnostics:</strong> ';
+    html += '<span style="padding:2px 6px;border-radius:999px;background:#dcfce7;color:#166534;font-weight:700;">' + (s.pass || 0) + ' PASS</span>';
+    if (s.warn) html += '<span style="padding:2px 6px;border-radius:999px;background:#fef3c7;color:#92400e;font-weight:700;">' + s.warn + ' WARN</span>';
+    if (s.fail) html += '<span style="padding:2px 6px;border-radius:999px;background:#fee2e2;color:#991b1b;font-weight:700;">' + s.fail + ' FAIL</span>';
+    html += '<span class="mono muted">' + (sm.total_rows || 0) + ' rows &times; ' + (sm.total_columns || 0) + ' cols (' + escapeHtml(sm.export_format || "") + ', seed=' + (sm.seed || 0) + ')</span>';
+    html += '</div>';
+    html += '<table style="width:100%;border-collapse:collapse;font-size:12px;"><tbody>';
+    for (const c of diag.checks || []) {
+      const color = c.status === "pass" ? "var(--green, #15803d)" : (c.status === "warn" ? "#b45309" : "#b91c1c");
+      html += '<tr style="border-top:1px solid var(--border-soft);">';
+      html += '<td style="padding:4px 6px;font-weight:700;color:' + color + ';width:56px;">' + escapeHtml(String(c.status).toUpperCase()) + '</td>';
+      html += '<td style="padding:4px 6px;font-weight:600;">' + escapeHtml(c.label) + '</td>';
+      html += '<td style="padding:4px 6px;" class="mono muted">' + escapeHtml(c.detail) + '</td>';
+      html += '</tr>';
+    }
+    html += '</tbody></table>';
+    out.innerHTML = html;
+  }
+
+  async function handleXmlGenFile(file) {
+    if (!file) return;
+    hideStatus();
+    try {
+      const buf = await file.arrayBuffer();
+      const text = window.RedcapEngine.decodeBytes(buf);
+      const schema = window.RedcapDictDiff.parseDictionaryAnyText(text, file.name, file.name);
+      xmlGenState.schema = schema;
+      xmlGenState.filename = file.name;
+      xmlGenState.dictFileKey = null;
+
+      if (state.mode === "python") {
+        const res = await fetch("/api/dict/upload", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/octet-stream",
+            "X-Redcap-Token": state.token || "",
+            "X-Filename": encodeURIComponent(file.name),
+          },
+          body: buf,
+        });
+        const data = await res.json();
+        if (!res.ok || data.error) throw new Error(data.error || "XML/Dictionary upload failed");
+        xmlGenState.dictFileKey = data.file_key;
+      }
+
+      const pm = schema.project_metadata || {};
+      const evCount = (pm.events || []).length;
+      const riCount = (pm.repeating_instruments || []).length;
+      el("xml-gen-status").textContent =
+        file.name + " (" + schema.fields.length + " fields, " + schema.forms.length + " forms" +
+        (evCount ? ", " + evCount + " events" : "") + (riCount ? ", " + riCount + " repeating" : "") + ")";
+      el("xml-gen-diag-output").classList.add("hidden");
+      updateXmlGenButtons();
+      showStatus("Loaded schema for synthetic sample generation: " + file.name, "ok");
+    } catch (err) {
+      showStatus("Failed to load XML/Dictionary: " + err.message, "err");
+    }
+  }
+
+  el("btn-toggle-xml-gen").addEventListener("click", () => {
+    const panel = el("xml-sample-gen-panel");
+    const willShow = panel.classList.contains("hidden");
+    panel.classList.toggle("hidden", !willShow);
+    if (willShow && !xmlGenState.schema && !xmlGenState.dictFileKey && (state.dictSchema || state.dictFileKey)) {
+      xmlGenState.schema = state.dictSchema;
+      xmlGenState.dictFileKey = state.dictFileKey;
+      xmlGenState.filename = state.dictFilename || "attached_dictionary";
+      el("xml-gen-status").textContent = "Using attached: " + xmlGenState.filename;
+      updateXmlGenButtons();
+    }
+  });
+  el("btn-close-xml-gen").addEventListener("click", () => el("xml-sample-gen-panel").classList.add("hidden"));
+  el("btn-xml-gen-upload").addEventListener("click", () => el("xml-gen-file").click());
+  el("xml-gen-file").addEventListener("change", () => {
+    const f = el("xml-gen-file").files && el("xml-gen-file").files[0];
+    if (f) handleXmlGenFile(f);
+    el("xml-gen-file").value = "";
+  });
+
+  el("btn-xml-gen-load").addEventListener("click", async () => {
+    hideStatus();
+    const opts = xmlGenOpts();
+    try {
+      if (state.mode === "python" && xmlGenState.dictFileKey) {
+        const res = await apiJson("/api/generate_sample", Object.assign({
+          dict_file_key: xmlGenState.dictFileKey,
+          load_into_converter: true,
+          run_diagnostics: false,
+        }, opts));
+        state.dictFileKey = res.dict_file_key || xmlGenState.dictFileKey;
+        state.dictFilename = xmlGenState.filename;
+        state.fileKey = res.file_key;
+        state.inputPath = null;
+        state.filename = res.filename;
+        applyInspectPayload({ filename: res.filename, file_key: res.file_key, inspect: res.inspect });
+        showStatus("Generated & loaded " + res.sample.total_rows + " synthetic rows (" + res.sample.num_records + " records, " + res.sample.export_format + ").", "ok");
+      } else if (xmlGenState.schema) {
+        const sample = window.RedcapSampleGen.generateSampleCsv(xmlGenState.schema, opts);
+        state.dictSchema = xmlGenState.schema;
+        state.dictFilename = xmlGenState.filename;
+        state.dictFileKey = null;
+        const sampleFile = new File([sample.csv_text], sample.filename_suggestion, { type: "text/csv" });
+        await handleFileObject(sampleFile);
+        showStatus("Generated & loaded " + sample.total_rows + " synthetic rows (" + sample.num_records + " records, " + sample.export_format + ").", "ok");
+      }
+    } catch (err) {
+      showStatus("Sample generation failed: " + err.message, "err");
+    }
+  });
+
+  el("btn-xml-gen-download").addEventListener("click", async () => {
+    hideStatus();
+    const opts = xmlGenOpts();
+    try {
+      let csvText, fname;
+      if (state.mode === "python" && xmlGenState.dictFileKey) {
+        const res = await apiJson("/api/generate_sample", Object.assign({
+          dict_file_key: xmlGenState.dictFileKey,
+          load_into_converter: false,
+          include_csv_text: true,
+        }, opts));
+        csvText = res.csv_text;
+        fname = res.sample.filename_suggestion;
+      } else {
+        const sample = window.RedcapSampleGen.generateSampleCsv(xmlGenState.schema, opts);
+        csvText = sample.csv_text;
+        fname = sample.filename_suggestion;
+      }
+      triggerBlobDownload("\uFEFF" + csvText.replace(/\n/g, "\r\n"), fname, "text/csv;charset=utf-8");
+      showStatus("Downloaded synthetic sample CSV: " + fname, "ok");
+    } catch (err) {
+      showStatus("Download failed: " + err.message, "err");
+    }
+  });
+
+  el("btn-xml-gen-diag").addEventListener("click", async () => {
+    hideStatus();
+    const opts = xmlGenOpts();
+    try {
+      let diag;
+      if (state.mode === "python" && xmlGenState.dictFileKey) {
+        const res = await apiJson("/api/generate_sample", Object.assign({
+          dict_file_key: xmlGenState.dictFileKey,
+          load_into_converter: false,
+          run_diagnostics: true,
+        }, opts));
+        diag = res.diagnostics;
+      } else {
+        diag = window.RedcapSampleGen.runConverterDiagnostics(xmlGenState.schema, opts);
+      }
+      renderXmlGenDiagnostics(diag);
+      const sev = diag.summary.fail > 0 ? "err" : (diag.summary.warn > 0 ? "warn" : "ok");
+      showStatus("Converter diagnostics complete: " + diag.summary.pass + " pass, " + diag.summary.warn + " warn, " + diag.summary.fail + " fail.", sev);
+    } catch (err) {
+      showStatus("Diagnostics failed: " + err.message, "err");
+    }
   });
 
   // Top-level Workspace Tabs & Cross-Database Data Dictionary Diff UI

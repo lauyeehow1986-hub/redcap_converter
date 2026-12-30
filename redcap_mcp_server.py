@@ -38,6 +38,10 @@ from redcap_migrate import (  # noqa: E402
     render_crosswalk_csv,
     render_migration_script_py,
 )
+from redcap_sample_gen import (  # noqa: E402
+    generate_sample_csv,
+    run_converter_diagnostics,
+)
 from redcap_validate import validate_redcap_files  # noqa: E402
 from redcap_xlsx import (  # noqa: E402
     build_converter_xlsx,
@@ -302,6 +306,29 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "generate_sample_from_xml",
+        "description": (
+            "Generate deterministic zero-PHI synthetic REDCap CSV sample data from a Metadata XML "
+            "or Data Dictionary (raw or labeled with duplicate 'Complete?' flags) and optionally run "
+            "end-to-end converter diagnostics."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "dictionary_path": {"type": "string", "description": "Path to REDCap ODM XML or CSV/TSV Data Dictionary"},
+                "output_path": {"type": "string", "description": "Optional path to write generated CSV"},
+                "num_records": {"type": "integer", "default": 5},
+                "export_format": {"type": "string", "enum": ["raw", "labeled"], "default": "raw"},
+                "max_repeat": {"type": "integer", "default": 3},
+                "include_stress_cases": {"type": "boolean", "default": True},
+                "seed": {"type": "integer", "default": 42},
+                "include_dag": {"type": "boolean", "default": False},
+                "run_diagnostics": {"type": "boolean", "default": True},
+            },
+            "required": ["dictionary_path"],
+        },
+    },
+    {
         "name": "unpivot_singleline_to_redcap",
         "description": (
             "Reverse wide-to-long pivot: reconstruct standard REDCap multi-line long CSV/TSV (or .xlsx) "
@@ -552,6 +579,31 @@ def _dispatch_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             known_events=args.get("known_events"),
             known_instruments=args.get("known_instruments"),
         )
+
+    if name == "generate_sample_from_xml":
+        schema = parse_dictionary_any(args["dictionary_path"])
+        sample = generate_sample_csv(
+            schema,
+            num_records=int(args.get("num_records", 5)),
+            export_format=str(args.get("export_format", "raw")),
+            max_repeat=int(args.get("max_repeat", 3)),
+            include_stress_cases=bool(args.get("include_stress_cases", True)),
+            seed=int(args.get("seed", 42)),
+            include_dag=bool(args.get("include_dag", False)),
+            output_path=args.get("output_path"),
+        )
+        out_payload: dict[str, Any] = {k: v for k, v in sample.items() if k != "csv_text"}
+        if args.get("run_diagnostics", True):
+            out_payload["diagnostics"] = run_converter_diagnostics(
+                schema,
+                num_records=int(args.get("num_records", 5)),
+                export_format=str(args.get("export_format", "raw")),
+                max_repeat=int(args.get("max_repeat", 3)),
+                include_stress_cases=bool(args.get("include_stress_cases", True)),
+                seed=int(args.get("seed", 42)),
+                include_dag=bool(args.get("include_dag", False)),
+            )
+        return out_payload
 
     raise ValueError(f"Unknown tool: {name}")
 
