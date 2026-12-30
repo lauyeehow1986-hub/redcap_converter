@@ -62,16 +62,233 @@ def _detect_delimiter(path: str | Path) -> str:
         return "\t" if str(path).lower().endswith(".tsv") else ","
 
 
-def _read_rows(path: str | Path, delimiter: str | None = None) -> tuple[list[str], list[dict[str, str]], str]:
+def _norm_label(text: str) -> str:
+    """Strip HTML tags and collapse whitespace + lowercase for REDCap label matching."""
+    s = re.sub(r"<[^>]+>", " ", text or "")
+    return re.sub(r"\s+", " ", s).strip().lower()
+
+
+def _disambiguate_headers(
+    raw_headers: list[str],
+    raw_rows: list[list[str]],
+    dlook: dict[str, Any] | None = None,
+) -> tuple[list[str], dict[str, Any]]:
+    """Deterministically disambiguate duplicate CSV headers (e.g. REDCap labeled 'Complete?').
+
+    Returns (unique_headers, header_meta). When all non-empty headers are already unique,
+    returns immediately with zero row scanning overhead.
+    """
+    empty_meta: dict[str, Any] = {
+        "disambiguated_owner_form": {},
+        "disambiguated_complete_cols": set(),
+        "disambiguated_headers": [],
+    }
+    counts: dict[str, int] = {}
+    for h in raw_headers:
+        if h:
+            counts[h] = counts.get(h, 0) + 1
+    if not any(cnt > 1 for cnt in counts.values()):
+        return raw_headers, empty_meta
+
+    f2f = dlook.get("field_to_form", {}) if dlook else {}
+    l2f = dlook.get("label_to_form", {}) if dlook else {}
+    fn2l = dlook.get("form_name_to_label", {}) if dlook else {}
+    fl2n = dlook.get("form_label_to_name", {}) if dlook else {}
+    canon_forms = dlook.get("canonical_forms", []) if dlook else []
+
+    inst_name_idx = -1
+    sys_idxs: set[int] = set()
+    for i, h in enumerate(raw_headers):
+        hl = h.strip().lower()
+        if hl in SYS_INST_NAME_COLS and inst_name_idx == -1:
+            inst_name_idx = i
+        if hl in SYS_EVENT_COLS or hl in SYS_INST_NAME_COLS or hl in SYS_INST_NUM_COLS or hl in SYS_DAG_COLS or hl in SYS_SURVEY_COLS:
+            sys_idxs.add(i)
+    first_nonempty_idx = next((i for i, h in enumerate(raw_headers) if h), 0)
+    sys_idxs.add(first_nonempty_idx)
+
+    dup_idxs = {i for i, h in enumerate(raw_headers) if h and counts.get(h, 0) > 1 and i not in sys_idxs}
+    if not dup_idxs:
+        return raw_headers, empty_meta
+
+    # Precompute single observed repeating instrument per column (only when Repeat Instrument col exists)
+    single_ri_cache: dict[int, str] = {}
+    if inst_name_idx != -1:
+        needed: set[int] = set(dup_idxs)
+        for ci in dup_idxs:
+            j = ci - 1
+            while j >= 0 and j not in sys_idxs and raw_headers[j].lower() != "complete?":
+                needed.add(j)
+                j -= 1
+            if raw_headers[ci].lower() == "survey timestamp":
+                j = ci + 1
+                while j < len(raw_headers) and j not in sys_idxs and raw_headers[j].lower() not in ("complete?", "survey timestamp"):
+                    needed.add(j)
+                    j += 1
+        seen_static: dict[int, bool] = {c: False for c in needed}
+        seen_ri: dict[int, set[str]] = {c: set() for c in needed}
+        active = list(needed)
+        for r in raw_rows:
+            if not active:
+                break
+            ri_val = r[inst_name_idx].strip() if inst_name_idx < len(r) else ""
+            next_active: list[int] = []
+            for c in active:
+                cell = r[c].strip() if c < len(r) else ""
+                if cell != "":
+                    if not ri_val:
+                        seen_static[c] = True
+                        continue
+                    seen_ri[c].add(ri_val)
+                    if len(seen_ri[c]) > 1:
+                        continue
+                next_active.append(c)
+            active = next_active
+        for c in needed:
+            if not seen_static[c] and len(seen_ri[c]) == 1:
+                single_ri_cache[c] = next(iter(seen_ri[c]))
+
+    def _resolve_meta_form(h_raw: str) -> str:
+        if h_raw in f2f:
+            return f2f[h_raw]
+        if "___" in h_raw:
+            bv = h_raw.split("___", 1)[0]
+            if bv in f2f:
+                return f2f[bv]
+        nl = _norm_label(h_raw)
+        if nl and nl in l2f:
+            return l2f[nl]
+        return ""
+
+    complete_positions = [i for i, h in enumerate(raw_headers) if h.lower() == "complete?"]
+    complete_k_map = {pos: k for k, pos in enumerate(complete_positions)}
+
+    used_names: set[str] = {h for h in raw_headers if h and counts.get(h, 0) == 1}
+    new_headers = list(raw_headers)
+    occ_counter: dict[str, int] = {}
+    disamb_owner: dict[str, str] = {}
+    disamb_complete: set[str] = set()
+    disamb_list: list[dict[str, Any]] = []
+
+    for c_idx, h in enumerate(raw_headers):
+        if c_idx not in dup_idxs:
+            if h:
+                used_names.add(h)
+            continue
+        hl = h.lower()
+        occ_idx = occ_counter.get(h, 0) + 1
+        occ_counter[h] = occ_idx
+
+        section_tag = ""
+        owner_form = ""
+
+        # Tier 1: Observed single repeating instrument on column itself
+        obs_ri = single_ri_cache.get(c_idx, "")
+        if obs_ri:
+            owner_form = fl2n.get(obs_ri.lower(), obs_ri)
+            section_tag = obs_ri
+
+        # Tier 2: Attached Metadata XML / Data Dictionary neighbor lookup
+        if not section_tag and (canon_forms or f2f or l2f):
+            frm = ""
+            j = c_idx - 1
+            while j >= 0 and j not in sys_idxs and raw_headers[j].lower() != "complete?":
+                frm = _resolve_meta_form(raw_headers[j])
+                if frm:
+                    break
+                j -= 1
+            if not frm and hl == "survey timestamp":
+                j = c_idx + 1
+                while j < len(raw_headers) and j not in sys_idxs and raw_headers[j].lower() not in ("complete?", "survey timestamp"):
+                    frm = _resolve_meta_form(raw_headers[j])
+                    if frm:
+                        break
+                    j += 1
+            if not frm and hl == "complete?" and len(complete_positions) == len(canon_forms):
+                frm = canon_forms[complete_k_map[c_idx]]
+            if frm:
+                owner_form = frm
+                section_tag = fn2l.get(frm, frm)
+
+        # Tier 3: Preceding column's observed single repeating instrument (CSV-only fallback)
+        if not section_tag:
+            j = c_idx - 1
+            while j >= 0 and j not in sys_idxs and raw_headers[j].lower() != "complete?":
+                pri = single_ri_cache.get(j, "")
+                if pri:
+                    owner_form = fl2n.get(pri.lower(), pri)
+                    section_tag = pri
+                    break
+                j -= 1
+            if not section_tag and hl == "survey timestamp":
+                j = c_idx + 1
+                while j < len(raw_headers) and j not in sys_idxs and raw_headers[j].lower() not in ("complete?", "survey timestamp"):
+                    pri = single_ri_cache.get(j, "")
+                    if pri:
+                        owner_form = fl2n.get(pri.lower(), pri)
+                        section_tag = pri
+                        break
+                    j += 1
+
+        # Tier 4: 1-based occurrence fallback
+        if not section_tag:
+            section_tag = str(occ_idx)
+
+        cand = f"{h} ({section_tag})"
+        if cand in used_names:
+            n = 2
+            while f"{h} ({section_tag} {n})" in used_names:
+                n += 1
+            cand = f"{h} ({section_tag} {n})"
+
+        used_names.add(cand)
+        new_headers[c_idx] = cand
+        if owner_form:
+            disamb_owner[cand] = owner_form
+        if hl == "complete?":
+            disamb_complete.add(cand)
+        disamb_list.append(
+            {
+                "column_index": c_idx,
+                "original": h,
+                "renamed": cand,
+                "owner_form": owner_form,
+            }
+        )
+
+    return new_headers, {
+        "disambiguated_owner_form": disamb_owner,
+        "disambiguated_complete_cols": disamb_complete,
+        "disambiguated_headers": disamb_list,
+    }
+
+
+def _read_rows(
+    path: str | Path,
+    delimiter: str | None = None,
+    dlook: dict[str, Any] | None = None,
+) -> tuple[list[str], list[dict[str, str]], str, dict[str, Any]]:
     delim = delimiter or _detect_delimiter(path)
     with _open_text(path) as fh:
-        reader = csv.DictReader(fh, delimiter=delim)
-        if not reader.fieldnames:
+        reader = csv.reader(fh, delimiter=delim)
+        try:
+            first_row = next(reader)
+        except StopIteration:
             raise ValueError(f"No header row found in {path}")
-        headers = [h.strip() if h else "" for h in reader.fieldnames]
-        reader.fieldnames = headers
-        rows = [{k: (v if v is not None else "") for k, v in row.items()} for row in reader]
-    return headers, rows, delim
+        raw_headers = [h.strip() if h else "" for h in first_row]
+        if not any(raw_headers):
+            raise ValueError(f"No header row found in {path}")
+        raw_rows = [r for r in reader if r]
+    headers, header_meta = _disambiguate_headers(raw_headers, raw_rows, dlook)
+    rows: list[dict[str, str]] = []
+    hdr_len = len(headers)
+    for r in raw_rows:
+        r_len = len(r)
+        obj: dict[str, str] = {}
+        for c_idx in range(hdr_len):
+            obj[headers[c_idx]] = r[c_idx] if c_idx < r_len else ""
+        rows.append(obj)
+    return headers, rows, delim, header_meta
 
 
 def _find_col(headers: list[str], aliases: set[str]) -> str | None:
@@ -138,8 +355,15 @@ def _build_dict_lookup(schema: dict[str, Any] | None) -> dict[str, Any]:
             "canonical_forms": [],
             "canonical_events": [],
             "event_forms": {},
+            "event_label_to_name": {},
+            "event_name_to_label": {},
+            "form_name_to_label": {},
+            "form_label_to_name": {},
+            "form_max_row": {},
             "repeating_instruments": set(),
             "field_to_form": {},
+            "label_to_form": {},
+            "label_rank": {},
             "field_rank": {},
             "has_xml_metadata": False,
         }
@@ -148,8 +372,23 @@ def _build_dict_lookup(schema: dict[str, Any] | None) -> dict[str, Any]:
     decode_maps: dict[str, dict[str, str]] = {}
     phi_vars: set[str] = set()
     field_to_form: dict[str, str] = {}
+    label_to_form: dict[str, str] = {}
+    label_rank: dict[str, tuple[float, int]] = {}
+    ambig_labels: set[str] = set()
     field_rank: dict[str, tuple[float, int]] = {}
     form_max_row: dict[str, float] = {}
+
+    def _register_label(norm_l: str, frm_name: str, rk: tuple[float, int]) -> None:
+        if not norm_l or not frm_name or norm_l in ambig_labels:
+            return
+        prev = label_to_form.get(norm_l)
+        if prev is None:
+            label_to_form[norm_l] = frm_name
+            label_rank[norm_l] = rk
+        elif prev != frm_name:
+            ambig_labels.add(norm_l)
+            label_to_form.pop(norm_l, None)
+            label_rank.pop(norm_l, None)
 
     for idx_f, f in enumerate(schema.get("fields", []), start=1):
         v = f["variable_field_name"]
@@ -160,6 +399,7 @@ def _build_dict_lookup(schema: dict[str, Any] | None) -> dict[str, Any]:
             field_to_form[v] = frm
             if r_idx > form_max_row.get(frm, 0.0):
                 form_max_row[frm] = r_idx
+            _register_label(_norm_label(f.get("field_label", "")), frm, (r_idx, 0))
         field_rank[v] = (r_idx, 0)
         if str(f.get("identifier", "")).strip().lower() == "y":
             phi_vars.add(v)
@@ -173,27 +413,52 @@ def _build_dict_lookup(schema: dict[str, Any] | None) -> dict[str, Any]:
         elif ft == "truefalse":
             decode_maps[v] = {"1": "True", "0": "False"}
         elif ft == "checkbox":
+            flbl = f.get("field_label", "") or ""
+            base_flbl = re.sub(r"\s*\(choice=[^)]*\)\s*$", "", flbl, flags=re.IGNORECASE).strip()
             for c_idx, c in enumerate(f.get("choices", [])):
                 cb_col = f"{v}___{c['code']}"
+                cb_clbl = c.get("label", "")
                 cb_meta[cb_col] = {
                     "parent_variable": v,
                     "code": c["code"],
-                    "choice_label": c.get("label", ""),
+                    "choice_label": cb_clbl,
                 }
                 if frm:
                     field_to_form[cb_col] = frm
+                    if cb_clbl:
+                        _register_label(_norm_label(f"{base_flbl} (choice={cb_clbl})"), frm, (r_idx, c_idx + 1))
                 field_rank[cb_col] = (r_idx, c_idx + 1)
 
     canonical_forms = _dedup_preserve(list(schema.get("forms", [])))
+    pm = schema.get("project_metadata") or None
+    raw_form_labels = dict(pm.get("form_labels", {})) if pm else {}
+    form_name_to_label: dict[str, str] = {}
+    form_label_to_name: dict[str, str] = {}
     for frm in canonical_forms:
+        flbl = str(raw_form_labels.get(frm) or frm).strip()
+        form_name_to_label[frm] = flbl
+        form_label_to_name[frm.lower()] = frm
+        form_label_to_name.setdefault(frm.replace("_", " ").lower(), frm)
+        if flbl:
+            form_label_to_name[flbl.lower()] = frm
         comp_col = f"{frm}_complete"
         if comp_col not in field_to_form:
             field_to_form[comp_col] = frm
         if comp_col not in field_rank:
             field_rank[comp_col] = (form_max_row.get(frm, 0.0) + 0.5, 0)
 
-    pm = schema.get("project_metadata") or None
     canonical_events = _dedup_preserve([e["unique_event_name"] for e in pm.get("events", [])]) if pm else []
+    event_label_to_name: dict[str, str] = {}
+    event_name_to_label: dict[str, str] = {}
+    if pm:
+        for e in pm.get("events", []):
+            uev = str(e.get("unique_event_name") or "").strip()
+            elbl = str(e.get("event_name") or uev).strip()
+            if uev:
+                event_name_to_label[uev] = elbl
+                event_label_to_name[uev.lower()] = uev
+                if elbl:
+                    event_label_to_name.setdefault(elbl.lower(), uev)
     event_forms = dict(pm.get("event_form_mappings", {})) if pm else {}
     repeating_instruments = {r["form_name"] for r in pm.get("repeating_instruments", []) if r.get("form_name")} if pm else set()
 
@@ -206,8 +471,15 @@ def _build_dict_lookup(schema: dict[str, Any] | None) -> dict[str, Any]:
         "canonical_forms": canonical_forms,
         "canonical_events": canonical_events,
         "event_forms": event_forms,
+        "event_label_to_name": event_label_to_name,
+        "event_name_to_label": event_name_to_label,
+        "form_name_to_label": form_name_to_label,
+        "form_label_to_name": form_label_to_name,
+        "form_max_row": form_max_row,
         "repeating_instruments": repeating_instruments,
         "field_to_form": field_to_form,
+        "label_to_form": label_to_form,
+        "label_rank": label_rank,
         "field_rank": field_rank,
         "has_xml_metadata": bool(pm),
     }
@@ -223,7 +495,7 @@ def inspect_redcap(
     """Inspect any REDCap CSV/TSV export and classify every field."""
     schema = _load_dict_schema(dictionary_path, dictionary_schema)
     dlook = _build_dict_lookup(schema)
-    headers, rows, delim = _read_rows(path, delimiter)
+    headers, rows, delim, header_meta = _read_rows(path, delimiter, dlook)
     rec_col = id_col if (id_col and id_col in headers) else next((h for h in headers if h), headers[0])
     event_col = _find_col(headers, SYS_EVENT_COLS)
     inst_name_col = _find_col(headers, SYS_INST_NAME_COLS)
@@ -375,6 +647,8 @@ def inspect_redcap(
         out_inspect["dictionary_label"] = schema.get("label", "")
         out_inspect["phi_fields"] = [e["name"] for e in fields_out if e.get("is_identifier")]
         out_inspect["forms"] = dlook["forms"]
+    if header_meta["disambiguated_headers"]:
+        out_inspect["disambiguated_headers"] = header_meta["disambiguated_headers"]
     return out_inspect
 
 
@@ -470,7 +744,9 @@ def convert_redcap(
 
     schema = _load_dict_schema(dictionary_path, dictionary_schema)
     dlook = _build_dict_lookup(schema)
-    headers, rows, delim = _read_rows(input_path, delimiter)
+    headers, rows, delim, header_meta = _read_rows(input_path, delimiter, dlook)
+    disamb_owner_form: dict[str, str] = header_meta["disambiguated_owner_form"]
+    disamb_complete_cols: set[str] = header_meta["disambiguated_complete_cols"]
     rec_col = id_col if (id_col and id_col in headers) else next((h for h in headers if h), headers[0])
     event_col = _find_col(headers, SYS_EVENT_COLS)
     inst_name_col = _find_col(headers, SYS_INST_NAME_COLS)
@@ -547,14 +823,33 @@ def convert_redcap(
 
     has_multi_events = len(csv_events_seen) > 1
 
-    base_events = _dedup_preserve(dlook["canonical_events"] + csv_events)
-    base_instruments = _dedup_preserve(dlook["canonical_forms"] + csv_repeat_instruments)
+    ev_l2n = dlook["event_label_to_name"]
+    ev_n2l = dlook["event_name_to_label"]
+    fl2n = dlook["form_label_to_name"]
+    fn2l = dlook["form_name_to_label"]
+
+    def _merge_with_aliases(canon: list[str], obs: list[str], alias_map: dict[str, str]) -> list[str]:
+        out = _dedup_preserve(canon)
+        seen_canon = {x.lower() for x in out}
+        for item in obs:
+            il = item.lower()
+            mapped = alias_map.get(il, "")
+            if il in seen_canon or (mapped and mapped.lower() in seen_canon):
+                continue
+            out.append(item)
+            seen_canon.add(il)
+            if mapped:
+                seen_canon.add(mapped.lower())
+        return out
+
+    base_events = _merge_with_aliases(dlook["canonical_events"], csv_events, ev_l2n)
+    base_instruments = _merge_with_aliases(dlook["canonical_forms"], csv_repeat_instruments, fl2n)
 
     custom_ev = _dedup_preserve(list(event_order)) if event_order else []
     custom_inst = _dedup_preserve(list(instrument_order)) if instrument_order else []
 
-    resolved_event_order = _dedup_preserve(custom_ev + base_events) if custom_ev else base_events
-    resolved_instrument_order = _dedup_preserve(custom_inst + base_instruments) if custom_inst else base_instruments
+    resolved_event_order = _merge_with_aliases(custom_ev, base_events, ev_l2n) if custom_ev else base_events
+    resolved_instrument_order = _merge_with_aliases(custom_inst, base_instruments, fl2n) if custom_inst else base_instruments
 
     if custom_ev or custom_inst:
         ordering_source = "custom"
@@ -565,8 +860,56 @@ def convert_redcap(
     else:
         ordering_source = "csv"
 
-    ev_rank_map: dict[str, int] = {ev: idx for idx, ev in enumerate(resolved_event_order)}
-    inst_rank_map: dict[str, int] = {inst: idx for idx, inst in enumerate(resolved_instrument_order)}
+    def _rank_lookup(rmap: dict[str, int], key: str, alias_map: dict[str, str]) -> int | None:
+        if not key:
+            return None
+        if key in rmap:
+            return rmap[key]
+        kl = key.lower()
+        if kl in rmap:
+            return rmap[kl]
+        mapped = alias_map.get(kl, "")
+        if mapped:
+            if mapped in rmap:
+                return rmap[mapped]
+            ml = mapped.lower()
+            if ml in rmap:
+                return rmap[ml]
+        return None
+
+    ev_rank_map: dict[str, int] = {}
+    for idx, ev in enumerate(resolved_event_order):
+        ev_rank_map.setdefault(ev, idx)
+        ev_low = ev.lower()
+        ev_rank_map.setdefault(ev_low, idx)
+        raw_ev = ev_l2n.get(ev_low, "")
+        if raw_ev:
+            ev_rank_map.setdefault(raw_ev, idx)
+            ev_rank_map.setdefault(raw_ev.lower(), idx)
+            lbl_ev = ev_n2l.get(raw_ev, "")
+            if lbl_ev:
+                ev_rank_map.setdefault(lbl_ev, idx)
+                ev_rank_map.setdefault(lbl_ev.lower(), idx)
+        elif ev in ev_n2l:
+            ev_rank_map.setdefault(ev_n2l[ev], idx)
+            ev_rank_map.setdefault(ev_n2l[ev].lower(), idx)
+
+    inst_rank_map: dict[str, int] = {}
+    for idx, inst in enumerate(resolved_instrument_order):
+        inst_rank_map.setdefault(inst, idx)
+        inst_low = inst.lower()
+        inst_rank_map.setdefault(inst_low, idx)
+        raw_inst = fl2n.get(inst_low, "")
+        if raw_inst:
+            inst_rank_map.setdefault(raw_inst, idx)
+            inst_rank_map.setdefault(raw_inst.lower(), idx)
+            lbl_inst = fn2l.get(raw_inst, "")
+            if lbl_inst:
+                inst_rank_map.setdefault(lbl_inst, idx)
+                inst_rank_map.setdefault(lbl_inst.lower(), idx)
+        elif inst in fn2l:
+            inst_rank_map.setdefault(fn2l[inst], idx)
+            inst_rank_map.setdefault(fn2l[inst].lower(), idx)
 
     if preview_limit is not None and preview_limit > 0:
         target_records = record_order[:preview_limit]
@@ -576,12 +919,17 @@ def convert_redcap(
         target_set = record_seen
 
     def _meta_owner_form(fname: str) -> str:
+        if fname in disamb_owner_form:
+            return disamb_owner_form[fname]
         if fname in dlook["field_to_form"]:
             return dlook["field_to_form"][fname]
         if "___" in fname:
             base_v = fname.split("___", 1)[0]
             if base_v in dlook["field_to_form"]:
                 return dlook["field_to_form"][base_v]
+        nl = _norm_label(fname)
+        if nl and nl in dlook["label_to_form"]:
+            return dlook["label_to_form"][nl]
         if fname.endswith("_complete"):
             cand = fname[:-9]
             if cand in inst_rank_map:
@@ -621,8 +969,10 @@ def convert_redcap(
             continue
 
         slot = _build_slot_key(ev, ri, rn, has_multi_events)
-        ev_rank = ev_rank_map.get(ev, len(ev_rank_map)) if ev else 0
-        row_ri_rank = inst_rank_map[ri] if (ri and ri in inst_rank_map) else -1
+        ev_lk = _rank_lookup(ev_rank_map, ev, ev_l2n)
+        ev_rank = ev_lk if ev_lk is not None else (len(resolved_event_order) if ev else 0)
+        ri_lk = _rank_lookup(inst_rank_map, ri, fl2n)
+        row_ri_rank = ri_lk if ri_lk is not None else -1
         inst_sort = _instance_sort_key(rn)
         int_rn = _parse_int_safe(rn)
 
@@ -635,10 +985,8 @@ def convert_redcap(
             val = row.get(f, "").strip()
             if val != "":
                 owner_f = _meta_owner_form(f) or ri
-                if not ri and owner_f and owner_f in inst_rank_map:
-                    eff_ri_rank = inst_rank_map[owner_f]
-                else:
-                    eff_ri_rank = row_ri_rank
+                owner_lk = _rank_lookup(inst_rank_map, owner_f, fl2n) if (not ri and owner_f) else None
+                eff_ri_rank = owner_lk if owner_lk is not None else row_ri_rank
                 skey = (ev_rank, eff_ri_rank, int_rn, row_idx)
                 col_gkey = (ev_rank, eff_ri_rank, inst_sort)
 
@@ -680,13 +1028,19 @@ def convert_redcap(
         def _selected_sort_key(pair: tuple[int, str]) -> tuple[int, float, int, int]:
             orig_i, fname = pair
             ofrm = owner_form_map.get(fname, "")
-            ri_rk = inst_rank_map[ofrm] if (ofrm and ofrm in inst_rank_map) else -1
-            if fname in dlook["field_rank"]:
+            raw_ofrm = fl2n.get(ofrm.lower(), ofrm) if ofrm else ""
+            ri_lk_sel = _rank_lookup(inst_rank_map, ofrm, fl2n)
+            ri_rk = ri_lk_sel if ri_lk_sel is not None else -1
+            if fname in disamb_complete_cols and raw_ofrm in dlook["form_max_row"]:
+                fr_main, fr_sub = (dlook["form_max_row"][raw_ofrm] + 0.5, 0)
+            elif fname in dlook["field_rank"]:
                 fr_main, fr_sub = dlook["field_rank"][fname]
             elif "___" in fname and fname.split("___", 1)[0] in dlook["field_rank"]:
                 base_v = fname.split("___", 1)[0]
                 fr_main, _ = dlook["field_rank"][base_v]
                 fr_sub = 1 + orig_i
+            elif _norm_label(fname) in dlook["label_rank"]:
+                fr_main, fr_sub = dlook["label_rank"][_norm_label(fname)]
             else:
                 fr_main, fr_sub = (999999.0, orig_i)
             return (ri_rk, fr_main, fr_sub, orig_i)
@@ -721,14 +1075,17 @@ def convert_redcap(
             resolved_field_gkey[f] = min(field_slot_meta[f].values())
         else:
             ofrm = owner_form_map.get(f, "")
-            ri_rk = inst_rank_map[ofrm] if (ofrm and ofrm in inst_rank_map) else -1
+            ri_lk_sel = _rank_lookup(inst_rank_map, ofrm, fl2n)
+            ri_rk = ri_lk_sel if ri_lk_sel is not None else -1
             if ofrm and ofrm in form_first_slot_meta:
                 resolved_field_gkey[f] = form_first_slot_meta[ofrm]
             elif ofrm and dlook["event_forms"]:
+                raw_ofrm = fl2n.get(ofrm.lower(), ofrm)
                 ev_hits = [
                     ev_rank_map[ev_name]
                     for ev_name in resolved_event_order
-                    if ofrm in dlook["event_forms"].get(ev_name, []) and ev_name in ev_rank_map
+                    if (ofrm in dlook["event_forms"].get(ev_name, []) or raw_ofrm in dlook["event_forms"].get(ev_name, []))
+                    and ev_name in ev_rank_map
                 ]
                 resolved_field_gkey[f] = (min(ev_hits) if ev_hits else 0, ri_rk, (0, 0, ""))
             else:
@@ -765,7 +1122,8 @@ def convert_redcap(
             wide_cols_map[f] = pairs
         else:
             ofrm = owner_form_map.get(f, "")
-            ri_rk = inst_rank_map[ofrm] if (ofrm and ofrm in inst_rank_map) else -1
+            ri_lk_sel = _rank_lookup(inst_rank_map, ofrm, fl2n)
+            ri_rk = ri_lk_sel if ri_lk_sel is not None else -1
             gkey = resolved_field_gkey[f] or (0, ri_rk, (0, 0, ""))
             col_entries.append(((*gkey, field_idx), _header_name(f, None)))
 
@@ -836,6 +1194,8 @@ def convert_redcap(
     }
     if schema is not None:
         result_payload["excluded_phi_fields"] = excluded_phi_fields
+    if header_meta["disambiguated_headers"]:
+        result_payload["disambiguated_headers"] = header_meta["disambiguated_headers"]
     if return_all_rows:
         result_payload["all_rows"] = out_rows
     return result_payload
@@ -939,7 +1299,7 @@ def unpivot_singleline(
         rows = [{k: (v if v is not None else "") for k, v in row.items()} for row in reader]
         src_label = filename or "wide_input.csv"
     else:
-        headers, rows, delim = _read_rows(input_source, delimiter)
+        headers, rows, delim, _ = _read_rows(input_source, delimiter)
         src_label = str(input_source)
 
     if not headers:

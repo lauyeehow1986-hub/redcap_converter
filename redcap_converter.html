@@ -1404,7 +1404,255 @@
     return ",";
   }
 
-  function parseDelimited(text, delimiter) {
+  function normLabel(text) {
+    return String(text || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().toLowerCase();
+  }
+
+  function disambiguateHeaders(rawHeaders, rawRows, dlook) {
+    const emptyMeta = {
+      disambiguated_owner_form: Object.create(null),
+      disambiguated_complete_cols: new Set(),
+      disambiguated_headers: [],
+    };
+    const counts = Object.create(null);
+    let hasDup = false;
+    for (const h of rawHeaders) {
+      if (h) {
+        counts[h] = (counts[h] || 0) + 1;
+        if (counts[h] > 1) hasDup = true;
+      }
+    }
+    if (!hasDup) return { headers: rawHeaders, headerMeta: emptyMeta };
+
+    const f2f = dlook ? (dlook.field_to_form || Object.create(null)) : Object.create(null);
+    const l2f = dlook ? (dlook.label_to_form || Object.create(null)) : Object.create(null);
+    const fn2l = dlook ? (dlook.form_name_to_label || Object.create(null)) : Object.create(null);
+    const fl2n = dlook ? (dlook.form_label_to_name || Object.create(null)) : Object.create(null);
+    const canonForms = dlook ? (dlook.canonical_forms || []) : [];
+
+    let instNameIdx = -1;
+    const sysIdxs = new Set();
+    let firstNonemptyIdx = -1;
+    for (let i = 0; i < rawHeaders.length; i += 1) {
+      const h = rawHeaders[i];
+      if (h && firstNonemptyIdx === -1) firstNonemptyIdx = i;
+      const hl = h.trim().toLowerCase();
+      if (SYS_INST_NAME_COLS.has(hl) && instNameIdx === -1) instNameIdx = i;
+      if (
+        SYS_EVENT_COLS.has(hl) ||
+        SYS_INST_NAME_COLS.has(hl) ||
+        SYS_INST_NUM_COLS.has(hl) ||
+        SYS_DAG_COLS.has(hl) ||
+        SYS_SURVEY_COLS.has(hl)
+      ) {
+        sysIdxs.add(i);
+      }
+    }
+    sysIdxs.add(firstNonemptyIdx >= 0 ? firstNonemptyIdx : 0);
+
+    const dupIdxs = new Set();
+    for (let i = 0; i < rawHeaders.length; i += 1) {
+      const h = rawHeaders[i];
+      if (h && counts[h] > 1 && !sysIdxs.has(i)) dupIdxs.add(i);
+    }
+    if (dupIdxs.size === 0) return { headers: rawHeaders, headerMeta: emptyMeta };
+
+    const singleRiCache = Object.create(null);
+    if (instNameIdx !== -1) {
+      const needed = new Set(dupIdxs);
+      for (const ci of dupIdxs) {
+        let j = ci - 1;
+        while (j >= 0 && !sysIdxs.has(j) && rawHeaders[j].toLowerCase() !== "complete?") {
+          needed.add(j);
+          j -= 1;
+        }
+        if (rawHeaders[ci].toLowerCase() === "survey timestamp") {
+          j = ci + 1;
+          while (
+            j < rawHeaders.length &&
+            !sysIdxs.has(j) &&
+            rawHeaders[j].toLowerCase() !== "complete?" &&
+            rawHeaders[j].toLowerCase() !== "survey timestamp"
+          ) {
+            needed.add(j);
+            j += 1;
+          }
+        }
+      }
+      const seenStatic = Object.create(null);
+      const seenRi = Object.create(null);
+      let active = Array.from(needed);
+      for (const c of active) {
+        seenStatic[c] = false;
+        seenRi[c] = new Set();
+      }
+      for (const r of rawRows) {
+        if (active.length === 0) break;
+        const riVal = instNameIdx < r.length ? (r[instNameIdx] || "").trim() : "";
+        const nextActive = [];
+        for (const c of active) {
+          const cell = c < r.length ? (r[c] || "").trim() : "";
+          if (cell !== "") {
+            if (!riVal) {
+              seenStatic[c] = true;
+              continue;
+            }
+            seenRi[c].add(riVal);
+            if (seenRi[c].size > 1) continue;
+          }
+          nextActive.push(c);
+        }
+        active = nextActive;
+      }
+      for (const c of needed) {
+        if (!seenStatic[c] && seenRi[c].size === 1) {
+          singleRiCache[c] = seenRi[c].values().next().value;
+        }
+      }
+    }
+
+    function resolveMetaForm(hRaw) {
+      if (hRaw in f2f) return f2f[hRaw];
+      const cbIdx = hRaw.indexOf("___");
+      if (cbIdx !== -1) {
+        const bv = hRaw.slice(0, cbIdx);
+        if (bv in f2f) return f2f[bv];
+      }
+      const nl = normLabel(hRaw);
+      if (nl && nl in l2f) return l2f[nl];
+      return "";
+    }
+
+    const completePositions = [];
+    const completeKMap = Object.create(null);
+    for (let i = 0; i < rawHeaders.length; i += 1) {
+      if (rawHeaders[i].toLowerCase() === "complete?") {
+        completeKMap[i] = completePositions.length;
+        completePositions.push(i);
+      }
+    }
+
+    const usedNames = new Set();
+    for (const h of rawHeaders) {
+      if (h && counts[h] === 1) usedNames.add(h);
+    }
+    const newHeaders = rawHeaders.slice();
+    const occCounter = Object.create(null);
+    const disambOwner = Object.create(null);
+    const disambComplete = new Set();
+    const disambList = [];
+
+    for (let cIdx = 0; cIdx < rawHeaders.length; cIdx += 1) {
+      const h = rawHeaders[cIdx];
+      if (!dupIdxs.has(cIdx)) {
+        if (h) usedNames.add(h);
+        continue;
+      }
+      const hl = h.toLowerCase();
+      const occIdx = (occCounter[h] || 0) + 1;
+      occCounter[h] = occIdx;
+
+      let sectionTag = "";
+      let ownerForm = "";
+
+      const obsRi = singleRiCache[cIdx] || "";
+      if (obsRi) {
+        ownerForm = fl2n[obsRi.toLowerCase()] || obsRi;
+        sectionTag = obsRi;
+      }
+
+      if (!sectionTag && (canonForms.length > 0 || Object.keys(f2f).length > 0 || Object.keys(l2f).length > 0)) {
+        let frm = "";
+        let j = cIdx - 1;
+        while (j >= 0 && !sysIdxs.has(j) && rawHeaders[j].toLowerCase() !== "complete?") {
+          frm = resolveMetaForm(rawHeaders[j]);
+          if (frm) break;
+          j -= 1;
+        }
+        if (!frm && hl === "survey timestamp") {
+          j = cIdx + 1;
+          while (
+            j < rawHeaders.length &&
+            !sysIdxs.has(j) &&
+            rawHeaders[j].toLowerCase() !== "complete?" &&
+            rawHeaders[j].toLowerCase() !== "survey timestamp"
+          ) {
+            frm = resolveMetaForm(rawHeaders[j]);
+            if (frm) break;
+            j += 1;
+          }
+        }
+        if (!frm && hl === "complete?" && completePositions.length === canonForms.length) {
+          frm = canonForms[completeKMap[cIdx]];
+        }
+        if (frm) {
+          ownerForm = frm;
+          sectionTag = fn2l[frm] || frm;
+        }
+      }
+
+      if (!sectionTag) {
+        let j = cIdx - 1;
+        while (j >= 0 && !sysIdxs.has(j) && rawHeaders[j].toLowerCase() !== "complete?") {
+          const pri = singleRiCache[j] || "";
+          if (pri) {
+            ownerForm = fl2n[pri.toLowerCase()] || pri;
+            sectionTag = pri;
+            break;
+          }
+          j -= 1;
+        }
+        if (!sectionTag && hl === "survey timestamp") {
+          j = cIdx + 1;
+          while (
+            j < rawHeaders.length &&
+            !sysIdxs.has(j) &&
+            rawHeaders[j].toLowerCase() !== "complete?" &&
+            rawHeaders[j].toLowerCase() !== "survey timestamp"
+          ) {
+            const pri = singleRiCache[j] || "";
+            if (pri) {
+              ownerForm = fl2n[pri.toLowerCase()] || pri;
+              sectionTag = pri;
+              break;
+            }
+            j += 1;
+          }
+        }
+      }
+
+      if (!sectionTag) sectionTag = String(occIdx);
+
+      let cand = h + " (" + sectionTag + ")";
+      if (usedNames.has(cand)) {
+        let n = 2;
+        while (usedNames.has(h + " (" + sectionTag + " " + n + ")")) n += 1;
+        cand = h + " (" + sectionTag + " " + n + ")";
+      }
+
+      usedNames.add(cand);
+      newHeaders[cIdx] = cand;
+      if (ownerForm) disambOwner[cand] = ownerForm;
+      if (hl === "complete?") disambComplete.add(cand);
+      disambList.push({
+        column_index: cIdx,
+        original: h,
+        renamed: cand,
+        owner_form: ownerForm,
+      });
+    }
+
+    return {
+      headers: newHeaders,
+      headerMeta: {
+        disambiguated_owner_form: disambOwner,
+        disambiguated_complete_cols: disambComplete,
+        disambiguated_headers: disambList,
+      },
+    };
+  }
+
+  function parseDelimited(text, delimiter, dlook) {
     const clean = text.length > 0 && text.charCodeAt(0) === 0xFEFF ? text.slice(1) : text;
     const rawRows = [];
     let row = [];
@@ -1464,23 +1712,27 @@
       throw new Error("No header row found in file");
     }
 
-    const headers = rawRows[0].map((h) => (h ? h.trim() : ""));
-    const rows = [];
+    const rawHeaders = rawRows[0].map((h) => (h ? h.trim() : ""));
+    const dataRawRows = [];
     for (let rIdx = 1; rIdx < rawRows.length; rIdx += 1) {
       const raw = rawRows[rIdx];
       if (raw.length === 1 && raw[0] === "") continue;
+      dataRawRows.push(raw);
+    }
+    const { headers, headerMeta } = disambiguateHeaders(rawHeaders, dataRawRows, dlook || null);
+    const rows = [];
+    for (let rIdx = 0; rIdx < dataRawRows.length; rIdx += 1) {
+      const raw = dataRawRows[rIdx];
       const obj = Object.create(null);
       for (let cIdx = 0; cIdx < headers.length; cIdx += 1) {
         const key = headers[cIdx];
-        if (key !== "" && !(key in obj)) {
-          obj[key] = raw[cIdx] !== undefined && raw[cIdx] !== null ? raw[cIdx] : "";
-        } else if (key !== "") {
+        if (key !== "") {
           obj[key] = raw[cIdx] !== undefined && raw[cIdx] !== null ? raw[cIdx] : "";
         }
       }
       rows.push(obj);
     }
-    return { headers, rows };
+    return { headers, rows, headerMeta };
   }
 
   function findCol(headers, aliases) {
@@ -1660,8 +1912,15 @@
         canonical_forms: [],
         canonical_events: [],
         event_forms: Object.create(null),
+        event_label_to_name: Object.create(null),
+        event_name_to_label: Object.create(null),
+        form_name_to_label: Object.create(null),
+        form_label_to_name: Object.create(null),
+        form_max_row: Object.create(null),
         repeating_instruments: new Set(),
         field_to_form: Object.create(null),
+        label_to_form: Object.create(null),
+        label_rank: Object.create(null),
         field_rank: Object.create(null),
         has_xml_metadata: false,
       };
@@ -1671,8 +1930,24 @@
     const decodeMaps = Object.create(null);
     const phiVars = new Set();
     const fieldToForm = Object.create(null);
+    const labelToForm = Object.create(null);
+    const labelRank = Object.create(null);
+    const ambigLabels = new Set();
     const fieldRank = Object.create(null);
     const formMaxRow = Object.create(null);
+
+    function registerLabel(normL, frmName, rk) {
+      if (!normL || !frmName || ambigLabels.has(normL)) return;
+      const prev = labelToForm[normL];
+      if (!prev) {
+        labelToForm[normL] = frmName;
+        labelRank[normL] = rk;
+      } else if (prev !== frmName) {
+        ambigLabels.add(normL);
+        delete labelToForm[normL];
+        delete labelRank[normL];
+      }
+    }
 
     const fieldsArr = schema.fields || [];
     for (let idxF = 0; idxF < fieldsArr.length; idxF += 1) {
@@ -1684,6 +1959,7 @@
       if (frm) {
         fieldToForm[v] = frm;
         if (!(frm in formMaxRow) || rIdx > formMaxRow[frm]) formMaxRow[frm] = rIdx;
+        registerLabel(normLabel(f.field_label || ""), frm, [rIdx, 0]);
       }
       fieldRank[v] = [rIdx, 0];
       if (String(f.identifier || "").trim().toLowerCase() === "y") {
@@ -1705,30 +1981,60 @@
       } else if (ft === "truefalse") {
         decodeMaps[v] = { "1": "True", "0": "False" };
       } else if (ft === "checkbox") {
+        const flbl = f.field_label || "";
+        const baseFlbl = flbl.replace(/\s*\(choice=[^)]*\)\s*$/i, "").trim();
         const chList = f.choices || [];
         for (let cIdx = 0; cIdx < chList.length; cIdx += 1) {
           const c = chList[cIdx];
           const cbCol = v + "___" + c.code;
+          const cbClbl = c.label || "";
           cbMeta[cbCol] = {
             parent_variable: v,
             code: c.code,
-            choice_label: c.label || "",
+            choice_label: cbClbl,
           };
-          if (frm) fieldToForm[cbCol] = frm;
+          if (frm) {
+            fieldToForm[cbCol] = frm;
+            if (cbClbl) registerLabel(normLabel(baseFlbl + " (choice=" + cbClbl + ")"), frm, [rIdx, cIdx + 1]);
+          }
           fieldRank[cbCol] = [rIdx, cIdx + 1];
         }
       }
     }
 
     const canonicalForms = dedupPreserve(schema.forms || []);
+    const pm = schema.project_metadata || null;
+    const rawFormLabels = (pm && pm.form_labels) ? pm.form_labels : Object.create(null);
+    const formNameToLabel = Object.create(null);
+    const formLabelToName = Object.create(null);
     for (const frm of canonicalForms) {
+      const flbl = String(rawFormLabels[frm] || frm).trim();
+      formNameToLabel[frm] = flbl;
+      formLabelToName[frm.toLowerCase()] = frm;
+      const spaced = frm.replace(/_/g, " ").toLowerCase();
+      if (!(spaced in formLabelToName)) formLabelToName[spaced] = frm;
+      if (flbl) formLabelToName[flbl.toLowerCase()] = frm;
       const compCol = frm + "_complete";
       if (!(compCol in fieldToForm)) fieldToForm[compCol] = frm;
       if (!(compCol in fieldRank)) fieldRank[compCol] = [(formMaxRow[frm] || 0) + 0.5, 0];
     }
 
-    const pm = schema.project_metadata || null;
     const canonicalEvents = pm ? dedupPreserve((pm.events || []).map((e) => e.unique_event_name)) : [];
+    const eventLabelToName = Object.create(null);
+    const eventNameToLabel = Object.create(null);
+    if (pm) {
+      for (const e of pm.events || []) {
+        const uev = String(e.unique_event_name || "").trim();
+        const elbl = String(e.event_name || uev).trim();
+        if (uev) {
+          eventNameToLabel[uev] = elbl;
+          eventLabelToName[uev.toLowerCase()] = uev;
+          if (elbl && !(elbl.toLowerCase() in eventLabelToName)) {
+            eventLabelToName[elbl.toLowerCase()] = uev;
+          }
+        }
+      }
+    }
     const eventForms = Object.create(null);
     if (pm && pm.event_form_mappings) {
       for (const [k, v] of Object.entries(pm.event_form_mappings)) eventForms[k] = v;
@@ -1749,8 +2055,15 @@
       canonical_forms: canonicalForms,
       canonical_events: canonicalEvents,
       event_forms: eventForms,
+      event_label_to_name: eventLabelToName,
+      event_name_to_label: eventNameToLabel,
+      form_name_to_label: formNameToLabel,
+      form_label_to_name: formLabelToName,
+      form_max_row: formMaxRow,
       repeating_instruments: repeatingInstruments,
       field_to_form: fieldToForm,
+      label_to_form: labelToForm,
+      label_rank: labelRank,
       field_rank: fieldRank,
       has_xml_metadata: Boolean(pm),
     };
@@ -1761,7 +2074,7 @@
     const dictSchema = o.dictionary_schema || null;
     const dlook = buildDictLookup(dictSchema);
     const delim = o.delimiter || detectDelimiter(text, o.filename);
-    const { headers, rows } = parseDelimited(text, delim);
+    const { headers, rows, headerMeta } = parseDelimited(text, delim, dlook);
     const recCol = o.id_col && headers.includes(o.id_col) ? o.id_col : (headers.find((h) => h) || headers[0]);
     const eventCol = findCol(headers, SYS_EVENT_COLS);
     const instNameCol = findCol(headers, SYS_INST_NAME_COLS);
@@ -1923,6 +2236,9 @@
       outInspect.phi_fields = fieldsOut.filter((e) => e.is_identifier).map((e) => e.name);
       outInspect.forms = dlook.forms;
     }
+    if (headerMeta.disambiguated_headers.length > 0) {
+      outInspect.disambiguated_headers = headerMeta.disambiguated_headers;
+    }
     return outInspect;
   }
 
@@ -1944,7 +2260,7 @@
     const excludeIdentifiers = Boolean(o.exclude_identifiers);
 
     const delim = o.delimiter || detectDelimiter(text, o.filename);
-    const { headers, rows } = parseDelimited(text, delim);
+    const { headers, rows, headerMeta } = parseDelimited(text, delim, dlook);
     const recCol = o.id_col && headers.includes(o.id_col) ? o.id_col : (headers.find((h) => h) || headers[0]);
     const eventCol = findCol(headers, SYS_EVENT_COLS);
     const instNameCol = findCol(headers, SYS_INST_NAME_COLS);
@@ -2052,12 +2368,33 @@
     }
 
     const hasMultiEvents = csvEventsSeen.size > 1;
-    const baseEvents = dedupPreserve(dlook.canonical_events.concat(csvEvents));
-    const baseInstruments = dedupPreserve(dlook.canonical_forms.concat(csvRepeatInstruments));
+    const disambOwnerForm = headerMeta.disambiguated_owner_form;
+    const disambCompleteCols = headerMeta.disambiguated_complete_cols;
+    const evL2n = dlook.event_label_to_name;
+    const evN2l = dlook.event_name_to_label;
+    const fl2n = dlook.form_label_to_name;
+    const fn2l = dlook.form_name_to_label;
+
+    function mergeWithAliases(canon, obs, aliasMap) {
+      const out = dedupPreserve(canon);
+      const seenCanon = new Set(out.map((x) => x.toLowerCase()));
+      for (const item of obs) {
+        const il = item.toLowerCase();
+        const mapped = aliasMap[il] || "";
+        if (seenCanon.has(il) || (mapped && seenCanon.has(mapped.toLowerCase()))) continue;
+        out.push(item);
+        seenCanon.add(il);
+        if (mapped) seenCanon.add(mapped.toLowerCase());
+      }
+      return out;
+    }
+
+    const baseEvents = mergeWithAliases(dlook.canonical_events, csvEvents, evL2n);
+    const baseInstruments = mergeWithAliases(dlook.canonical_forms, csvRepeatInstruments, fl2n);
     const customEv = Array.isArray(o.event_order) && o.event_order.length > 0 ? dedupPreserve(o.event_order) : [];
     const customInst = Array.isArray(o.instrument_order) && o.instrument_order.length > 0 ? dedupPreserve(o.instrument_order) : [];
-    const resolvedEventOrder = customEv.length > 0 ? dedupPreserve(customEv.concat(baseEvents)) : baseEvents;
-    const resolvedInstrumentOrder = customInst.length > 0 ? dedupPreserve(customInst.concat(baseInstruments)) : baseInstruments;
+    const resolvedEventOrder = customEv.length > 0 ? mergeWithAliases(customEv, baseEvents, evL2n) : baseEvents;
+    const resolvedInstrumentOrder = customInst.length > 0 ? mergeWithAliases(customInst, baseInstruments, fl2n) : baseInstruments;
 
     let orderingSource;
     if (customEv.length > 0 || customInst.length > 0) orderingSource = "custom";
@@ -2065,10 +2402,60 @@
     else if (dictSchema) orderingSource = "data_dictionary";
     else orderingSource = "csv";
 
+    function rankLookup(rmap, key, aliasMap) {
+      if (!key) return null;
+      if (key in rmap) return rmap[key];
+      const kl = key.toLowerCase();
+      if (kl in rmap) return rmap[kl];
+      const mapped = aliasMap[kl] || "";
+      if (mapped) {
+        if (mapped in rmap) return rmap[mapped];
+        const ml = mapped.toLowerCase();
+        if (ml in rmap) return rmap[ml];
+      }
+      return null;
+    }
+
     const evRankMap = Object.create(null);
-    resolvedEventOrder.forEach((ev, idx) => { evRankMap[ev] = idx; });
+    resolvedEventOrder.forEach((ev, idx) => {
+      const evLow = ev.toLowerCase();
+      if (!(ev in evRankMap)) evRankMap[ev] = idx;
+      if (!(evLow in evRankMap)) evRankMap[evLow] = idx;
+      const rawEv = evL2n[evLow] || "";
+      if (rawEv) {
+        if (!(rawEv in evRankMap)) evRankMap[rawEv] = idx;
+        if (!(rawEv.toLowerCase() in evRankMap)) evRankMap[rawEv.toLowerCase()] = idx;
+        const lblEv = evN2l[rawEv] || "";
+        if (lblEv) {
+          if (!(lblEv in evRankMap)) evRankMap[lblEv] = idx;
+          if (!(lblEv.toLowerCase() in evRankMap)) evRankMap[lblEv.toLowerCase()] = idx;
+        }
+      } else if (ev in evN2l) {
+        const lEv = evN2l[ev];
+        if (!(lEv in evRankMap)) evRankMap[lEv] = idx;
+        if (!(lEv.toLowerCase() in evRankMap)) evRankMap[lEv.toLowerCase()] = idx;
+      }
+    });
     const instRankMap = Object.create(null);
-    resolvedInstrumentOrder.forEach((inst, idx) => { instRankMap[inst] = idx; });
+    resolvedInstrumentOrder.forEach((inst, idx) => {
+      const instLow = inst.toLowerCase();
+      if (!(inst in instRankMap)) instRankMap[inst] = idx;
+      if (!(instLow in instRankMap)) instRankMap[instLow] = idx;
+      const rawInst = fl2n[instLow] || "";
+      if (rawInst) {
+        if (!(rawInst in instRankMap)) instRankMap[rawInst] = idx;
+        if (!(rawInst.toLowerCase() in instRankMap)) instRankMap[rawInst.toLowerCase()] = idx;
+        const lblInst = fn2l[rawInst] || "";
+        if (lblInst) {
+          if (!(lblInst in instRankMap)) instRankMap[lblInst] = idx;
+          if (!(lblInst.toLowerCase() in instRankMap)) instRankMap[lblInst.toLowerCase()] = idx;
+        }
+      } else if (inst in fn2l) {
+        const lInst = fn2l[inst];
+        if (!(lInst in instRankMap)) instRankMap[lInst] = idx;
+        if (!(lInst.toLowerCase() in instRankMap)) instRankMap[lInst.toLowerCase()] = idx;
+      }
+    });
 
     const previewLimit = o.preview_limit != null ? Number(o.preview_limit) : null;
     const targetRecords =
@@ -2076,12 +2463,15 @@
     const targetSet = new Set(targetRecords);
 
     function metaOwnerForm(fname) {
+      if (fname in disambOwnerForm) return disambOwnerForm[fname];
       if (fname in dlook.field_to_form) return dlook.field_to_form[fname];
       const cbIdx = fname.indexOf("___");
       if (cbIdx !== -1) {
         const baseV = fname.slice(0, cbIdx);
         if (baseV in dlook.field_to_form) return dlook.field_to_form[baseV];
       }
+      const nl = normLabel(fname);
+      if (nl && nl in dlook.label_to_form) return dlook.label_to_form[nl];
       if (fname.endsWith("_complete")) {
         const cand = fname.slice(0, -9);
         if (cand in instRankMap) return cand;
@@ -2130,8 +2520,10 @@
       if (instFilter !== null && !instFilter.has(ri.toLowerCase())) continue;
 
       const slot = buildSlotKey(ev, ri, rn, hasMultiEvents);
-      const evRank = ev ? (ev in evRankMap ? evRankMap[ev] : resolvedEventOrder.length) : 0;
-      const rowRiRank = ri && (ri in instRankMap) ? instRankMap[ri] : -1;
+      const evLk = rankLookup(evRankMap, ev, evL2n);
+      const evRank = evLk !== null ? evLk : (ev ? resolvedEventOrder.length : 0);
+      const riLk = rankLookup(instRankMap, ri, fl2n);
+      const rowRiRank = riLk !== null ? riLk : -1;
       const instSort = instanceSortKey(rn);
       const intRn = parseIntSafe(rn);
 
@@ -2145,7 +2537,8 @@
         const val = (row[f] || "").trim();
         if (val !== "") {
           const ownerF = metaOwnerForm(f) || ri;
-          const effRiRank = (!ri && ownerF && (ownerF in instRankMap)) ? instRankMap[ownerF] : rowRiRank;
+          const ownerLk = (!ri && ownerF) ? rankLookup(instRankMap, ownerF, fl2n) : null;
+          const effRiRank = ownerLk !== null ? ownerLk : rowRiRank;
           const skey = [evRank, effRiRank, intRn, rowIdx];
           const colGkey = [evRank, effRiRank, instSort];
 
@@ -2184,10 +2577,16 @@
     if (customInst.length > 0 || dictSchema) {
       const selIdx = selected.map((fname, origI) => {
         const ofrm = ownerFormMap[fname] || "";
-        const riRk = ofrm && (ofrm in instRankMap) ? instRankMap[ofrm] : -1;
+        const rawOfrm = ofrm ? (fl2n[ofrm.toLowerCase()] || ofrm) : "";
+        const riLkSel = rankLookup(instRankMap, ofrm, fl2n);
+        const riRk = riLkSel !== null ? riLkSel : -1;
         let frMain = 999999;
         let frSub = origI;
-        if (fname in dlook.field_rank) {
+        const nl = normLabel(fname);
+        if (disambCompleteCols.has(fname) && rawOfrm in dlook.form_max_row) {
+          frMain = dlook.form_max_row[rawOfrm] + 0.5;
+          frSub = 0;
+        } else if (fname in dlook.field_rank) {
           frMain = dlook.field_rank[fname][0];
           frSub = dlook.field_rank[fname][1];
         } else {
@@ -2198,6 +2597,9 @@
               frMain = dlook.field_rank[baseV][0];
               frSub = 1 + origI;
             }
+          } else if (nl && nl in dlook.label_rank) {
+            frMain = dlook.label_rank[nl][0];
+            frSub = dlook.label_rank[nl][1];
           }
         }
         return { fname, origI, riRk, frMain, frSub };
@@ -2237,14 +2639,16 @@
         resolvedFieldGkey[f] = best;
       } else {
         const ofrm = ownerFormMap[f] || "";
-        const riRk = ofrm && (ofrm in instRankMap) ? instRankMap[ofrm] : -1;
+        const riLkSel = rankLookup(instRankMap, ofrm, fl2n);
+        const riRk = riLkSel !== null ? riLkSel : -1;
         if (ofrm && (ofrm in formFirstSlotMeta)) {
           resolvedFieldGkey[f] = formFirstSlotMeta[ofrm];
         } else if (ofrm && Object.keys(dlook.event_forms).length > 0) {
+          const rawOfrm = fl2n[ofrm.toLowerCase()] || ofrm;
           let bestEv = null;
           for (const evName of resolvedEventOrder) {
             const ef = dlook.event_forms[evName] || [];
-            if (ef.includes(ofrm) && (evName in evRankMap)) {
+            if ((ef.includes(ofrm) || ef.includes(rawOfrm)) && (evName in evRankMap)) {
               const rk = evRankMap[evName];
               if (bestEv === null || rk < bestEv) bestEv = rk;
             }
@@ -2289,7 +2693,8 @@
         wideColsMap[f] = pairs;
       } else {
         const ofrm = ownerFormMap[f] || "";
-        const riRk = ofrm && (ofrm in instRankMap) ? instRankMap[ofrm] : -1;
+        const riLkSel = rankLookup(instRankMap, ofrm, fl2n);
+        const riRk = riLkSel !== null ? riLkSel : -1;
         const gkey = resolvedFieldGkey[f] || [0, riRk, [0, 0, ""]];
         colEntries.push([[gkey[0], gkey[1], gkey[2], fieldIdx], headerName(f, null)]);
       }
@@ -2364,6 +2769,9 @@
     };
     if (dictSchema) {
       convRes.excluded_phi_fields = excludedPhiFields;
+    }
+    if (headerMeta.disambiguated_headers.length > 0) {
+      convRes.disambiguated_headers = headerMeta.disambiguated_headers;
     }
     return convRes;
   }
@@ -2588,6 +2996,8 @@
     VALID_COLUMN_ORDERS,
     decodeBytes,
     detectDelimiter,
+    buildDictLookup,
+    disambiguateHeaders,
     parseDelimited,
     inspectRedcapText,
     convertRedcapText,
@@ -3438,6 +3848,7 @@
     }
 
     const formOidToName = Object.create(null);
+    const formLabels = Object.create(null);
     const formsDeclared = [];
     const formsDeclaredSeen = new Set();
     const igOidToForm = Object.create(null);
@@ -3447,7 +3858,9 @@
     for (const fd of formDefs) {
       const fOid = xmlAttr(fd, "OID").trim();
       const fName = (xmlAttr(fd, "FormName") || xmlAttr(fd, "Name") || fOid).trim();
+      const fLabel = (xmlAttr(fd, "Name") || fName).trim();
       if (fOid) formOidToName[fOid] = fName;
+      if (fName && !(fName in formLabels)) formLabels[fName] = fLabel;
       if (fName && !formsDeclaredSeen.has(fName)) {
         formsDeclaredSeen.add(fName);
         formsDeclared.push(fName);
@@ -3740,6 +4153,7 @@
         arms,
         events,
         event_form_mappings: eventFormMappings,
+        form_labels: formLabels,
         repeating_events: repeatingEvents,
         repeating_instruments: repeatingInstruments,
         missing_data_codes: parseChoices(missingDataCodesRaw),
@@ -6036,11 +6450,21 @@
       throw new Error("Data file '" + srcName + "' has no header row.");
     }
 
-    const headers = rowsRaw[0].map((h) => h.trim());
-    const dataRows = [];
+    const rawHeaders = rowsRaw[0].map((h) => h.trim());
+    const rawDataRows = [];
     for (let rIdx = 1; rIdx < rowsRaw.length; rIdx += 1) {
       const r = rowsRaw[rIdx];
       if (!r.some((c) => c.trim() !== "")) continue;
+      rawDataRows.push(r);
+    }
+    const { headers, headerMeta } = root.RedcapEngine.disambiguateHeaders(
+      rawHeaders,
+      rawDataRows,
+      root.RedcapEngine.buildDictLookup(schema)
+    );
+    const dataRows = [];
+    for (let rIdx = 0; rIdx < rawDataRows.length; rIdx += 1) {
+      const r = rawDataRows[rIdx];
       const rowObj = Object.create(null);
       for (let cIdx = 0; cIdx < headers.length; cIdx += 1) {
         const h = headers[cIdx];
@@ -6057,6 +6481,7 @@
     const fieldsMap = Object.create(null);
     for (const f of schema.fields) fieldsMap[f.variable_field_name] = f;
     const validComplete = new Set((schema.forms || []).filter(Boolean).map((frm) => frm + "_complete"));
+    for (const dc of headerMeta.disambiguated_complete_cols) validComplete.add(dc);
     const cbColMap = Object.create(null);
     const formFieldsMap = Object.create(null);
 

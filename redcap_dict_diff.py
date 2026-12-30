@@ -760,6 +760,7 @@ def parse_dictionary_xml(
                 codelists[cl_oid] = cl_items
 
     form_oid_to_name: dict[str, str] = {}
+    form_labels: dict[str, str] = {}
     forms_declared: list[str] = []
     forms_declared_seen: set[str] = set()
     ig_oid_to_form: dict[str, str] = {}
@@ -769,8 +770,11 @@ def parse_dictionary_xml(
     for fd in form_defs:
         f_oid = _xml_attr(fd, "OID").strip()
         f_name = (_xml_attr(fd, "FormName") or _xml_attr(fd, "Name") or f_oid).strip()
+        f_label = (_xml_attr(fd, "Name") or f_name).strip()
         if f_oid:
             form_oid_to_name[f_oid] = f_name
+        if f_name and f_name not in form_labels:
+            form_labels[f_name] = f_label
         if f_name and f_name not in forms_declared_seen:
             forms_declared_seen.add(f_name)
             forms_declared.append(f_name)
@@ -1042,6 +1046,7 @@ def parse_dictionary_xml(
             "arms": arms,
             "events": events,
             "event_form_mappings": event_form_mappings,
+            "form_labels": form_labels,
             "repeating_events": repeating_events,
             "repeating_instruments": repeating_instruments,
             "missing_data_codes": parse_choices(missing_data_codes_raw),

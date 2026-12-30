@@ -995,6 +995,242 @@ process.stdout.write(JSON.stringify({ schema, ins, conv, val }));
     assert js_out["val"]["summary"] == py_val["summary"]
 
 
+def test_duplicate_complete_and_labeled_stress(td: Path) -> None:
+    """Comprehensive tests & 1,000-record stress test for duplicate 'Complete?' and labeled REDCap headers."""
+    xml_p = td / "lbl_meta.xml"
+    dict_p = td / "lbl_dict.csv"
+    xml_p.write_text(DUMMY_METADATA_XML, encoding="utf-8")
+    dict_p.write_text(DUMMY_DICT_CSV, encoding="utf-8")
+
+    # Test A: Labeled 4-section longitudinal + repeating CSV with 4 identical "Complete?" headers
+    labeled_csv = (
+        "Record ID,Event Name,Repeat Instrument,Repeat Instance,"
+        "Age (years),Sex,Complete?,"
+        "Primary Diagnosis,Symptoms (choice=Chest pain),Symptoms (choice=Dyspnea),Complete?,"
+        "Heart Rate (bpm),Systolic BP (mmHg),Complete?,"
+        "Genetic Panel,Variant Detected,Complete?\n"
+        "REC-001,Baseline,,,58,Male,Complete,,,,,,,,,,\n"
+        "REC-001,Baseline,Clinical Details,1,,,,CAD,Checked,Unchecked,Complete,,,,,,\n"
+        "REC-001,Baseline,Clinical Details,2,,,,HF,Unchecked,Checked,Unverified,,,,,,\n"
+        "REC-001,Baseline,Vitals,1,,,,,,,,74,128,Complete,,,\n"
+        "REC-001,Baseline,Vitals,2,,,,,,,,68,122,Incomplete,,,\n"
+        "REC-001,Baseline,Genetic,1,,,,,,,,,,,Cardiomyopathy,MYBPC3,Complete\n"
+        "REC-001,Follow-up,Vitals,1,,,,,,,,66,120,Complete,,,\n"
+        "REC-002,Baseline,,,64,Female,Complete,,,,,,,,,,\n"
+        "REC-002,Baseline,Clinical Details,1,,,,Arrhythmia,Checked,Checked,Complete,,,,,,\n"
+        "REC-002,Baseline,Vitals,1,,,,,,,,82,136,Complete,,,\n"
+    )
+    lbl_p = td / "labeled_4sec.csv"
+    lbl_p.write_text(labeled_csv, encoding="utf-8")
+
+    expected_xml_event = [
+        "Record ID",
+        "Age (years)", "Sex", "Complete? (Demographics)",
+        "Primary Diagnosis__Baseline_Clinical_Details_i1",
+        "Symptoms (choice=Chest pain)__Baseline_Clinical_Details_i1",
+        "Symptoms (choice=Dyspnea)__Baseline_Clinical_Details_i1",
+        "Complete? (Clinical Details)__Baseline_Clinical_Details_i1",
+        "Primary Diagnosis__Baseline_Clinical_Details_i2",
+        "Symptoms (choice=Chest pain)__Baseline_Clinical_Details_i2",
+        "Symptoms (choice=Dyspnea)__Baseline_Clinical_Details_i2",
+        "Complete? (Clinical Details)__Baseline_Clinical_Details_i2",
+        "Heart Rate (bpm)__Baseline_Vitals_i1", "Systolic BP (mmHg)__Baseline_Vitals_i1", "Complete? (Vitals)__Baseline_Vitals_i1",
+        "Heart Rate (bpm)__Baseline_Vitals_i2", "Systolic BP (mmHg)__Baseline_Vitals_i2", "Complete? (Vitals)__Baseline_Vitals_i2",
+        "Genetic Panel", "Variant Detected", "Complete? (Genetic)",
+        "Heart Rate (bpm)__Follow_up_Vitals_i1", "Systolic BP (mmHg)__Follow_up_Vitals_i1", "Complete? (Vitals)__Follow_up_Vitals_i1",
+    ]
+    py_results: dict[str, dict] = {}
+    for src, dpath in [("csv", None), ("dict", dict_p), ("xml", xml_p)]:
+        for col_ord in ("field", "event"):
+            res = convert_redcap(
+                lbl_p,
+                default_mode="wide",
+                column_order=col_ord,
+                dictionary_path=dpath,
+                return_all_rows=True,
+            )
+            assert res["output_rows"] == res["unique_records_total"] == 2
+            prev = convert_redcap(
+                lbl_p,
+                default_mode="wide",
+                column_order=col_ord,
+                dictionary_path=dpath,
+                preview_limit=1,
+            )
+            assert prev["output_columns"] == res["output_columns"]
+            assert len(res.get("disambiguated_headers", [])) == 4
+            py_results[f"{src}:{col_ord}"] = res
+
+            r0 = res["all_rows"][0]
+            demo_comp = "Complete? (1)" if src == "csv" else ("Complete? (demographics)" if src == "dict" else "Complete? (Demographics)")
+            assert r0[demo_comp] == "Complete"
+            assert r0["Complete? (Clinical Details)__Baseline_Clinical_Details_i1"] == "Complete"
+            assert r0["Complete? (Clinical Details)__Baseline_Clinical_Details_i2"] == "Unverified"
+            assert r0["Complete? (Vitals)__Baseline_Vitals_i1"] == "Complete"
+            assert r0["Complete? (Vitals)__Baseline_Vitals_i2"] == "Incomplete"
+            assert r0["Complete? (Vitals)__Follow_up_Vitals_i1"] == "Complete"
+            assert r0["Complete? (Genetic)"] == "Complete"
+
+    assert py_results["xml:event"]["output_columns"] == expected_xml_event
+    assert py_results["csv:event"]["output_columns"][3] == "Complete? (1)"
+    assert py_results["dict:event"]["output_columns"][3] == "Complete? (demographics)"
+
+    # Custom instrument_order (genetic before vitals) moves Complete? (Genetic) with Genetic!
+    res_custom = convert_redcap(
+        lbl_p,
+        default_mode="wide",
+        column_order="event",
+        dictionary_path=xml_p,
+        instrument_order=["demographics", "clinical_details", "genetic", "vitals"],
+    )
+    cc = res_custom["output_columns"]
+    assert cc.index("Complete? (Genetic)") < cc.index("Heart Rate (bpm)__Baseline_Vitals_i1")
+    assert cc.index("Genetic Panel") < cc.index("Complete? (Genetic)") < cc.index("Heart Rate (bpm)__Baseline_Vitals_i1")
+
+    # Test B: Adversarial duplicate headers + blank Complete? + 12 repeating instances + Notes/Other/Survey Timestamp
+    adv_lines = [
+        "Record ID,Event Name,Repeat Instrument,Repeat Instance,Survey Timestamp,Age,Complete?,Survey Timestamp,Notes,Complete?,HR,Notes,Other,Other,Complete?,Blank Field,Complete?"
+    ]
+    adv_lines.append("R1,Baseline,,,2026-01-01 09:00,50,Complete,2026-01-01 09:10,StaticNote,Incomplete,,,,,,,")
+    adv_lines.append("R1,Follow-up,,,2026-02-01 09:00,,Incomplete,,,,,,,,,,")
+    for inst in range(1, 13):
+        st = "Complete" if inst % 3 == 0 else ("Unverified" if inst % 2 == 0 else "Incomplete")
+        adv_lines.append(f"R1,Baseline,Vitals,{inst},,,,,,,{60 + inst},VNote{inst},O1-{inst},O2-{inst},{st},,")
+    adv_p = td / "adv_dup.csv"
+    adv_p.write_text("\n".join(adv_lines) + "\n", encoding="utf-8")
+
+    adv_res = convert_redcap(adv_p, default_mode="wide", column_order="event", return_all_rows=True)
+    assert adv_res["output_rows"] == 1
+    acols = adv_res["output_columns"]
+    # Ensure ALL output column names are unique
+    assert len(acols) == len(set(acols)), f"Duplicate output columns detected: {acols}"
+    # Verify natural numeric sort i1..i12 for Vitals Complete?
+    v_comp_cols = [c for c in acols if c.startswith("Complete? (Vitals)__Baseline_Vitals_")]
+    assert v_comp_cols == [f"Complete? (Vitals)__Baseline_Vitals_i{i}" for i in range(1, 13)]
+    ar0 = adv_res["all_rows"][0]
+    assert ar0["Complete? (Vitals)__Baseline_Vitals_i1"] == "Incomplete"
+    assert ar0["Complete? (Vitals)__Baseline_Vitals_i2"] == "Unverified"
+    assert ar0["Complete? (Vitals)__Baseline_Vitals_i3"] == "Complete"
+    assert ar0["Complete? (Vitals)__Baseline_Vitals_i12"] == "Complete"
+    # Verify same-form duplicate "Other" stayed distinct and intact
+    other_cols_i10 = [c for c in acols if c.startswith("Other (Vitals") and c.endswith("_i10")]
+    assert len(other_cols_i10) == 2
+    assert {ar0[c] for c in other_cols_i10} == {"O1-10", "O2-10"}
+    # Round-trip Flatten -> Unpivot & XLSX integrity on Test A
+    lbl_wide_csv = td / "lbl_wide.csv"
+    convert_redcap(lbl_p, output_path=lbl_wide_csv, default_mode="wide", column_order="event", dictionary_path=xml_p)
+    py_unp = unpivot_singleline(lbl_wide_csv, return_all_rows=True)
+    assert py_unp["output_rows"] >= 6
+    xlsx_bytes = build_converter_xlsx(py_results["xml:event"])
+    _read_xlsx_sheet1_headers(xlsx_bytes)
+
+    # Test C: 1,000-record / 10,000-row labeled scale stress test with 4 identical "Complete?" headers
+    scale_lines = [labeled_csv.splitlines()[0]]
+    template_rows = labeled_csv.splitlines()[1:8]  # 7 rows per record (REC-001)
+    for n in range(1, 1001):
+        rid = f"LBL-{n:04d}"
+        for tr in template_rows:
+            scale_lines.append(rid + tr[len("REC-001"):])
+    scale_p = td / "labeled_scale_1000.csv"
+    scale_p.write_text("\n".join(scale_lines) + "\n", encoding="utf-8")
+    t0 = time.perf_counter()
+    py_scale = convert_redcap(scale_p, default_mode="wide", column_order="event", dictionary_path=xml_p, return_all_rows=True)
+    py_scale_ms = round((time.perf_counter() - t0) * 1000)
+    assert py_scale["output_rows"] == py_scale["unique_records_total"] == 1000
+    assert py_scale["output_columns"] == expected_xml_event
+    assert py_scale["all_rows"][999]["Complete? (Vitals)__Baseline_Vitals_i2"] == "Incomplete"
+
+    # Python-vs-JS parity across Test A, Test B, unpivot, and Test C
+    engines_js = _extract_js_engines(HTML_PATH.read_text(encoding="utf-8"))
+    js_dup = td / "dup_complete_parity.mjs"
+    js_dup.write_text(
+        'import fs from "node:fs";\n'
+        + engines_js
+        + "\n"
+        + """
+const [lblPath, xmlPath, dictPath, advPath, lblWidePath, scalePath] = process.argv.slice(2);
+const lblTxt = fs.readFileSync(lblPath, "utf-8");
+const xmlSchema = globalThis.RedcapDictDiff.parseDictionaryAnyText(fs.readFileSync(xmlPath, "utf-8"), "xml", "m.xml");
+const dictSchema = globalThis.RedcapDictDiff.parseDictionaryAnyText(fs.readFileSync(dictPath, "utf-8"), "dict", "d.csv");
+const advTxt = fs.readFileSync(advPath, "utf-8");
+const lblWideTxt = fs.readFileSync(lblWidePath, "utf-8");
+const scaleTxt = fs.readFileSync(scalePath, "utf-8");
+
+const out = {};
+for (const [src, sch] of [["csv", null], ["dict", dictSchema], ["xml", xmlSchema]]) {
+  for (const colOrd of ["field", "event"]) {
+    const r = globalThis.RedcapEngine.convertRedcapText(lblTxt, {
+      filename: "labeled.csv",
+      default_mode: "wide",
+      column_order: colOrd,
+      dictionary_schema: sch,
+      return_all_rows: true,
+    });
+    out[src + ":" + colOrd] = { cols: r.output_columns, rows: r.all_rows, disamb: r.disambiguated_headers || [] };
+  }
+}
+const rCustom = globalThis.RedcapEngine.convertRedcapText(lblTxt, {
+  filename: "labeled.csv",
+  default_mode: "wide",
+  column_order: "event",
+  dictionary_schema: xmlSchema,
+  instrument_order: ["demographics", "clinical_details", "genetic", "vitals"],
+});
+const rAdv = globalThis.RedcapEngine.convertRedcapText(advTxt, {
+  filename: "adv.csv",
+  default_mode: "wide",
+  column_order: "event",
+  return_all_rows: true,
+});
+const rUnp = globalThis.RedcapEngine.unpivotSinglelineText(lblWideTxt, { filename: "lbl_wide.csv", return_all_rows: true });
+const t0 = Date.now();
+const rScale = globalThis.RedcapEngine.convertRedcapText(scaleTxt, {
+  filename: "scale.csv",
+  default_mode: "wide",
+  column_order: "event",
+  dictionary_schema: xmlSchema,
+  return_all_rows: true,
+});
+const jsScaleMs = Date.now() - t0;
+
+process.stdout.write(JSON.stringify({
+  out,
+  customCols: rCustom.output_columns,
+  advCols: rAdv.output_columns,
+  advRow0: rAdv.all_rows[0],
+  unpRows: rUnp.output_rows,
+  unpCols: rUnp.output_columns,
+  scaleRows: rScale.output_rows,
+  scaleCols: rScale.output_columns,
+  scaleLastRow: rScale.all_rows[999],
+  jsScaleMs,
+}));
+""",
+        encoding="utf-8",
+    )
+    proc = subprocess.run(
+        ["node", str(js_dup), str(lbl_p), str(xml_p), str(dict_p), str(adv_p), str(lbl_wide_csv), str(scale_p)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    js_d = json.loads(proc.stdout)
+    for k, py_r in py_results.items():
+        assert js_d["out"][k]["cols"] == py_r["output_columns"], f"JS cols mismatch on {k}"
+        assert js_d["out"][k]["rows"] == py_r["all_rows"], f"JS rows mismatch on {k}"
+        assert js_d["out"][k]["disamb"] == py_r["disambiguated_headers"], f"JS disamb mismatch on {k}"
+    assert js_d["customCols"] == res_custom["output_columns"]
+    assert js_d["advCols"] == adv_res["output_columns"]
+    assert js_d["advRow0"] == adv_res["all_rows"][0]
+    assert js_d["unpCols"] == py_unp["output_columns"]
+    assert js_d["unpRows"] == py_unp["output_rows"]
+    assert js_d["scaleRows"] == 1000
+    assert js_d["scaleCols"] == expected_xml_event
+    assert js_d["scaleLastRow"] == py_scale["all_rows"][999]
+    print(f"LABELED_COMPLETE_STRESS: rows=7000 records=1000 cols={len(expected_xml_event)} py_ms={py_scale_ms} js_ms={js_d['jsScaleMs']}")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--require-live-socket", action="store_true")
@@ -1004,6 +1240,7 @@ def main() -> int:
         test_canonical_ordering_all_sources(td)
         test_stress_csv_and_xml(td)
         test_unseen_realworld_regressions(td)
+        test_duplicate_complete_and_labeled_stress(td)
         if args.require_live_socket:
             data_p = td / "redcap_dummy_data.csv"
             xml_p = td / "redcap_dummy_metadata.xml"

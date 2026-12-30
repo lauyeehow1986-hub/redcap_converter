@@ -38,7 +38,9 @@ from redcap_flatten import (  # noqa: E402
     SYS_INST_NAME_COLS,
     SYS_INST_NUM_COLS,
     SYS_SURVEY_COLS,
+    _build_dict_lookup,
     _detect_delimiter,
+    _disambiguate_headers,
     _find_col,
     _open_text,
 )
@@ -158,11 +160,11 @@ def validate_redcap_data(
     if not rows_raw or not any(h.strip() for h in rows_raw[0]):
         raise ValueError(f"Data file '{src_name}' has no header row.")
 
-    headers = [h.strip() for h in rows_raw[0]]
+    raw_headers = [h.strip() for h in rows_raw[0]]
+    raw_data_rows = [r for r in rows_raw[1:] if any(c.strip() for c in r)]
+    headers, header_meta = _disambiguate_headers(raw_headers, raw_data_rows, _build_dict_lookup(schema))
     data_rows: list[dict[str, str]] = []
-    for r in rows_raw[1:]:
-        if not any(c.strip() for c in r):
-            continue
+    for r in raw_data_rows:
         row_obj = {
             h: _norm_nl(r[idx] if idx < len(r) else "")
             for idx, h in enumerate(headers)
@@ -177,6 +179,7 @@ def validate_redcap_data(
 
     fields_map = {f["variable_field_name"]: f for f in schema["fields"]}
     valid_complete = {f"{frm}_complete" for frm in schema["forms"] if frm}
+    valid_complete.update(header_meta["disambiguated_complete_cols"])
     cb_col_map: dict[str, dict[str, str]] = {}
     form_fields_map: dict[str, list[dict[str, Any]]] = {}
     for f in schema["fields"]:
